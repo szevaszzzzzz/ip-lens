@@ -302,13 +302,13 @@ const CLIENT_SERVICE_TARGETS: Array<{
 }> = [
   { id: 'chatgpt', name: 'ChatGPT', category: 'ai', url: 'https://chatgpt.com/favicon.ico' },
   { id: 'claude', name: 'Claude', category: 'ai', url: 'https://claude.ai/favicon.ico' },
-  { id: 'disneyplus', name: 'DisneyPlus', category: 'streaming', url: 'https://www.disneyplus.com/favicon.ico' },
   { id: 'gemini', name: 'Gemini', category: 'ai', url: 'https://gemini.google.com/favicon.ico' },
-  { id: 'netflix', name: 'Netflix', category: 'streaming', url: 'https://www.netflix.com/favicon.ico' },
-  { id: 'primevideo', name: 'PrimeVideo', category: 'streaming', url: 'https://www.primevideo.com/favicon.ico' },
-  { id: 'reddit', name: 'Reddit', category: 'social', url: 'https://www.reddit.com/favicon.ico' },
-  { id: 'tiktok', name: 'TikTok', category: 'social', url: 'https://www.tiktok.com/favicon.ico' },
+  { id: 'github', name: 'GitHub', category: 'other', url: 'https://github.com/favicon.ico' },
   { id: 'youtube', name: 'YouTube', category: 'streaming', url: 'https://www.youtube.com/favicon.ico' },
+  { id: 'netflix', name: 'Netflix', category: 'streaming', url: 'https://www.netflix.com/favicon.ico' },
+  { id: 'reddit', name: 'Reddit', category: 'social', url: 'https://www.reddit.com/favicon.ico' },
+  { id: 'disneyplus', name: 'DisneyPlus', category: 'streaming', url: 'https://www.disneyplus.com/favicon.ico' },
+  { id: 'tiktok', name: 'TikTok', category: 'social', url: 'https://www.tiktok.com/favicon.ico' },
 ];
 
 export async function probeClientServiceLatency(): Promise<ServiceUnlockItem[]> {

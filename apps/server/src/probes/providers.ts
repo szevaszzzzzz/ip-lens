@@ -4,6 +4,7 @@ import {
   scoreToRiskLevel,
   type GeoCompareItem,
   type IspSourceRow,
+  type RiskFlagEvidence,
   type RiskFlags,
   type RiskSourceRow,
 } from '@ip-lens/shared';
@@ -15,6 +16,7 @@ export interface ProviderBundle {
   ispMatrix: IspSourceRow[];
   riskScores: RiskSourceRow[];
   riskFlags: RiskFlags;
+  riskFlagEvidence: RiskFlagEvidence;
   bestAsn: string | null;
   bestOrg: string | null;
   bestCoords: { lat: number; lon: number } | null;
@@ -24,6 +26,7 @@ export interface ProviderBundle {
 }
 
 interface IpApiIsResp {
+  error?: string;
   is_bogon?: boolean;
   is_crawler?: boolean;
   is_datacenter?: boolean;
@@ -86,6 +89,7 @@ interface Ip2LocationResp {
   city_name?: string;
   latitude?: number;
   longitude?: number;
+  time_zone?: string;
   asn?: string;
   as?: string;
   is_proxy?: boolean;
@@ -112,13 +116,22 @@ interface IpDataResp {
   time_zone?: { name?: string };
   threat?: {
     is_tor?: boolean;
+    is_vpn?: boolean;
     is_icloud_relay?: boolean;
     is_proxy?: boolean;
     is_datacenter?: boolean;
     is_anonymous?: boolean;
     is_known_attacker?: boolean;
     is_known_abuser?: boolean;
+    is_threat?: boolean;
     is_bogon?: boolean;
+    blocklists?: Array<{ name?: string; site?: string; type?: string }>;
+    scores?: {
+      vpn_score?: number;
+      proxy_score?: number;
+      threat_score?: number;
+      trust_score?: number;
+    };
   };
 }
 
@@ -158,6 +171,69 @@ interface ScamalyticsResp {
   risk?: string;
 }
 
+interface GeoCandidate {
+  asn: string | null;
+  org: string | null;
+  coords: { lat: number; lon: number } | null;
+  timezone: string | null;
+  region: string | null;
+  city: string | null;
+}
+
+type FlagKey = keyof RiskFlags;
+const ALL_FLAG_KEYS: FlagKey[] = [
+  'proxy',
+  'vpn',
+  'tor',
+  'datacenter',
+  'relay',
+  'crawler',
+  'abuser',
+  'bogon',
+];
+
+// Deterministic lists (Tor exits, RFC bogons) remain confirmed on any single hit.
+const DETERMINISTIC_FLAGS = new Set<FlagKey>(['tor', 'bogon']);
+
+export function resolveRiskFlagsWithConsensus(
+  votes: Record<FlagKey, Array<{ source: string; value: boolean }>>
+): { riskFlags: RiskFlags; riskFlagEvidence: RiskFlagEvidence } {
+  const riskFlags: RiskFlags = {
+    proxy: null,
+    vpn: null,
+    tor: null,
+    datacenter: null,
+    relay: null,
+    crawler: null,
+    abuser: null,
+    bogon: null,
+  };
+  const riskFlagEvidence: RiskFlagEvidence = {};
+
+  for (const key of ALL_FLAG_KEYS) {
+    const entries = votes[key];
+    if (entries.length === 0) {
+      riskFlags[key] = null;
+      continue;
+    }
+    const positive = entries.filter((e) => e.value).map((e) => e.source);
+    const total = entries.length;
+    riskFlagEvidence[key] = { positive, total };
+
+    if (DETERMINISTIC_FLAGS.has(key)) {
+      riskFlags[key] = positive.length >= 1;
+    } else if (total >= 3) {
+      // With 3+ active providers evaluating the flag, require >= 2 consensus to avoid single-source false positives.
+      // Single-source hits remain recorded in riskFlagEvidence and surface as 'caution' in buildDeveloperVerdict.
+      riskFlags[key] = positive.length >= 2;
+    } else {
+      riskFlags[key] = positive.length >= 1;
+    }
+  }
+
+  return { riskFlags, riskFlagEvidence };
+}
+
 function parseAbuserRatio(raw?: string): number | null {
   if (!raw) return null;
   const match = raw.match(/([\d.]+)/);
@@ -169,14 +245,10 @@ function parseAbuserRatio(raw?: string): number | null {
   return Math.min(100, Math.round(val));
 }
 
-function mergeFlag(prev: boolean | null, next: boolean | undefined): boolean | null {
-  if (next === undefined) return prev;
-  if (prev === true || next === true) return true;
-  return false;
-}
-
 export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
   const ipEncoded = encodeURIComponent(ip);
+
+  const UPSTREAM_TIMEOUT_MS = 6500;
 
   const [
     ipapiRes,
@@ -194,46 +266,46 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
       config.keys.ipapiIs
         ? `https://api.ipapi.is/?q=${ipEncoded}&key=${encodeURIComponent(config.keys.ipapiIs)}`
         : `https://api.ipapi.is/?q=${ipEncoded}`,
-      { timeoutMs: 3500 }
+      { timeoutMs: UPSTREAM_TIMEOUT_MS }
     ),
-    // 2. IPinfo (free without token, richer with token)
+    // 2. IPinfo (free without token, richer/higher quota with token)
     fetchJson<IpInfoResp>(
       config.keys.ipinfo
         ? `https://ipinfo.io/${ipEncoded}/json?token=${encodeURIComponent(config.keys.ipinfo)}`
         : `https://ipinfo.io/${ipEncoded}/json`,
-      { timeoutMs: 3500 }
+      { timeoutMs: UPSTREAM_TIMEOUT_MS }
     ),
     // 3. ipwho.is (zero-key GeoIP fallback)
-    fetchJson<IpWhoIsResp>(`https://ipwho.is/${ipEncoded}`, { timeoutMs: 3500 }),
+    fetchJson<IpWhoIsResp>(`https://ipwho.is/${ipEncoded}`, { timeoutMs: UPSTREAM_TIMEOUT_MS }),
     // 4. AbuseIPDB (requires key)
     config.keys.abuseipdb
       ? fetchJson<AbuseIpDbResp>(
           `https://api.abuseipdb.com/api/v2/check?ipAddress=${ipEncoded}&maxAgeInDays=90`,
           {
-            timeoutMs: 3500,
+            timeoutMs: UPSTREAM_TIMEOUT_MS,
             headers: { Key: config.keys.abuseipdb },
           }
         )
       : Promise.resolve(null),
-    // 5. IP2Location.io (requires key for usage_type/fraud)
+    // 5. IP2Location.io (requires key)
     config.keys.ip2location
       ? fetchJson<Ip2LocationResp>(
           `https://api.ip2location.io/?key=${encodeURIComponent(config.keys.ip2location)}&ip=${ipEncoded}`,
-          { timeoutMs: 3500 }
+          { timeoutMs: UPSTREAM_TIMEOUT_MS }
         )
       : Promise.resolve(null),
     // 6. ipdata (requires key)
     config.keys.ipdata
       ? fetchJson<IpDataResp>(
           `https://api.ipdata.co/${ipEncoded}?api-key=${encodeURIComponent(config.keys.ipdata)}`,
-          { timeoutMs: 3500 }
+          { timeoutMs: UPSTREAM_TIMEOUT_MS }
         )
       : Promise.resolve(null),
     // 7. Ipregistry (requires key)
     config.keys.ipregistry
       ? fetchJson<IpRegistryResp>(
           `https://api.ipregistry.co/${ipEncoded}?key=${encodeURIComponent(config.keys.ipregistry)}`,
-          { timeoutMs: 3500 }
+          { timeoutMs: UPSTREAM_TIMEOUT_MS }
         )
       : Promise.resolve(null),
     // 8. DB-IP (free endpoint for basic geo; paid key adds threatLevel)
@@ -241,38 +313,38 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
       config.keys.dbip
         ? `https://api.db-ip.com/v2/${encodeURIComponent(config.keys.dbip)}/${ipEncoded}`
         : `https://api.db-ip.com/v2/free/${ipEncoded}`,
-      { timeoutMs: 3500 }
+      { timeoutMs: UPSTREAM_TIMEOUT_MS }
     ),
     // 9. Scamalytics (requires user + key)
     config.keys.scamalyticsKey && config.keys.scamalyticsUser
       ? fetchJson<ScamalyticsResp>(
           `https://api11.scamalytics.com/${encodeURIComponent(config.keys.scamalyticsUser)}/?key=${encodeURIComponent(config.keys.scamalyticsKey)}&ip=${ipEncoded}`,
-          { timeoutMs: 3500 }
+          { timeoutMs: UPSTREAM_TIMEOUT_MS }
         )
       : Promise.resolve(null),
   ]);
 
   const geoItems: GeoCompareItem[] = [];
-  const riskFlags: RiskFlags = {
-    proxy: null,
-    vpn: null,
-    tor: null,
-    datacenter: null,
-    relay: null,
-    crawler: null,
-    abuser: null,
-    bogon: null,
+  const votes: Record<FlagKey, Array<{ source: string; value: boolean }>> = {
+    proxy: [],
+    vpn: [],
+    tor: [],
+    datacenter: [],
+    relay: [],
+    crawler: [],
+    abuser: [],
+    bogon: [],
   };
 
-  let bestAsn: string | null = null;
-  let bestOrg: string | null = null;
-  let bestCoords: { lat: number; lon: number } | null = null;
-  let bestTimezone: string | null = null;
-  let bestRegion: string | null = null;
-  let bestCity: string | null = null;
+  const recordVote = (key: FlagKey, source: string, value: boolean | undefined) => {
+    if (value === undefined) return;
+    votes[key].push({ source, value });
+  };
+
+  const candidates: Partial<Record<string, GeoCandidate>> = {};
 
   // --- Process ipapi.is ---
-  const ipapi = ipapiRes.ok ? ipapiRes.data : null;
+  const ipapi = ipapiRes.ok && ipapiRes.data && !ipapiRes.data.error ? ipapiRes.data : null;
   if (ipapi) {
     const cc = ipapi.location?.country_code?.toUpperCase() ?? null;
     const asnStr = ipapi.asn?.asn ? `AS${ipapi.asn.asn}` : null;
@@ -288,22 +360,25 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
       latencyMs: ipapiRes.latencyMs,
       status: 'ok',
     });
-    if (asnStr) bestAsn ??= asnStr;
-    if (orgStr) bestOrg ??= orgStr;
-    if (ipapi.location?.latitude !== undefined && ipapi.location?.longitude !== undefined) {
-      bestCoords ??= { lat: ipapi.location.latitude, lon: ipapi.location.longitude };
-    }
-    if (ipapi.location?.timezone) bestTimezone ??= ipapi.location.timezone;
-    if (ipapi.location?.state) bestRegion ??= ipapi.location.state;
-    if (ipapi.location?.city) bestCity ??= ipapi.location.city;
+    candidates.ipapi = {
+      asn: asnStr,
+      org: orgStr,
+      coords:
+        ipapi.location?.latitude !== undefined && ipapi.location?.longitude !== undefined
+          ? { lat: ipapi.location.latitude, lon: ipapi.location.longitude }
+          : null,
+      timezone: ipapi.location?.timezone ?? null,
+      region: ipapi.location?.state ?? null,
+      city: ipapi.location?.city ?? null,
+    };
 
-    riskFlags.proxy = mergeFlag(riskFlags.proxy, ipapi.is_proxy);
-    riskFlags.vpn = mergeFlag(riskFlags.vpn, ipapi.is_vpn);
-    riskFlags.tor = mergeFlag(riskFlags.tor, ipapi.is_tor);
-    riskFlags.datacenter = mergeFlag(riskFlags.datacenter, ipapi.is_datacenter);
-    riskFlags.crawler = mergeFlag(riskFlags.crawler, ipapi.is_crawler);
-    riskFlags.abuser = mergeFlag(riskFlags.abuser, ipapi.is_abuser);
-    riskFlags.bogon = mergeFlag(riskFlags.bogon, ipapi.is_bogon);
+    recordVote('proxy', 'ipapi', ipapi.is_proxy);
+    recordVote('vpn', 'ipapi', ipapi.is_vpn);
+    recordVote('tor', 'ipapi', ipapi.is_tor);
+    recordVote('datacenter', 'ipapi', ipapi.is_datacenter);
+    recordVote('crawler', 'ipapi', ipapi.is_crawler);
+    recordVote('abuser', 'ipapi', ipapi.is_abuser);
+    recordVote('bogon', 'ipapi', ipapi.is_bogon);
   } else {
     geoItems.push({
       source: 'ipapi',
@@ -333,6 +408,13 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
         orgStr = orgStr ?? ipinfo.org;
       }
     }
+    let coords: { lat: number; lon: number } | null = null;
+    if (ipinfo.loc) {
+      const [latS, lonS] = ipinfo.loc.split(',');
+      const lat = Number(latS);
+      const lon = Number(lonS);
+      if (Number.isFinite(lat) && Number.isFinite(lon)) coords = { lat, lon };
+    }
     geoItems.push({
       source: 'IPinfo',
       countryCode: cc,
@@ -344,24 +426,21 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
       latencyMs: ipinfoRes.latencyMs,
       status: 'ok',
     });
-    if (asnStr) bestAsn ??= asnStr;
-    if (orgStr) bestOrg ??= orgStr;
-    if (ipinfo.loc) {
-      const [latS, lonS] = ipinfo.loc.split(',');
-      const lat = Number(latS);
-      const lon = Number(lonS);
-      if (Number.isFinite(lat) && Number.isFinite(lon)) bestCoords ??= { lat, lon };
-    }
-    if (ipinfo.timezone) bestTimezone ??= ipinfo.timezone;
-    if (ipinfo.region) bestRegion ??= ipinfo.region;
-    if (ipinfo.city) bestCity ??= ipinfo.city;
+    candidates.ipinfo = {
+      asn: asnStr,
+      org: orgStr,
+      coords,
+      timezone: ipinfo.timezone ?? null,
+      region: ipinfo.region ?? null,
+      city: ipinfo.city ?? null,
+    };
 
     if (ipinfo.privacy) {
-      riskFlags.vpn = mergeFlag(riskFlags.vpn, ipinfo.privacy.vpn);
-      riskFlags.proxy = mergeFlag(riskFlags.proxy, ipinfo.privacy.proxy);
-      riskFlags.tor = mergeFlag(riskFlags.tor, ipinfo.privacy.tor);
-      riskFlags.relay = mergeFlag(riskFlags.relay, ipinfo.privacy.relay);
-      riskFlags.datacenter = mergeFlag(riskFlags.datacenter, ipinfo.privacy.hosting);
+      recordVote('vpn', 'IPinfo', ipinfo.privacy.vpn);
+      recordVote('proxy', 'IPinfo', ipinfo.privacy.proxy);
+      recordVote('tor', 'IPinfo', ipinfo.privacy.tor);
+      recordVote('relay', 'IPinfo', ipinfo.privacy.relay);
+      recordVote('datacenter', 'IPinfo', ipinfo.privacy.hosting);
     }
   } else {
     geoItems.push({
@@ -394,14 +473,17 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
       latencyMs: ipwhoRes.latencyMs,
       status: 'ok',
     });
-    if (asnStr) bestAsn ??= asnStr;
-    if (orgStr) bestOrg ??= orgStr;
-    if (ipwho.latitude !== undefined && ipwho.longitude !== undefined) {
-      bestCoords ??= { lat: ipwho.latitude, lon: ipwho.longitude };
-    }
-    if (ipwho.timezone?.id) bestTimezone ??= ipwho.timezone.id;
-    if (ipwho.region) bestRegion ??= ipwho.region;
-    if (ipwho.city) bestCity ??= ipwho.city;
+    candidates.ipwho = {
+      asn: asnStr,
+      org: orgStr,
+      coords:
+        ipwho.latitude !== undefined && ipwho.longitude !== undefined
+          ? { lat: ipwho.latitude, lon: ipwho.longitude }
+          : null,
+      timezone: ipwho.timezone?.id ?? null,
+      region: ipwho.region ?? null,
+      city: ipwho.city ?? null,
+    };
   }
 
   // --- Process DB-IP ---
@@ -425,54 +507,166 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
   const ip2loc = ip2locRes?.ok ? ip2locRes.data : null;
   if (ip2loc && ip2loc.country_code) {
     const cc = ip2loc.country_code.toUpperCase();
+    const asnStr = ip2loc.asn ? `AS${ip2loc.asn}` : null;
+    const orgStr = ip2loc.as ?? null;
     geoItems.push({
       source: 'IP2Location',
       countryCode: cc,
       country: countryNameZh(cc, ip2loc.country_name ?? '-'),
       region: ip2loc.region_name ?? null,
       city: ip2loc.city_name ?? null,
-      asn: ip2loc.asn ? `AS${ip2loc.asn}` : null,
-      org: ip2loc.as ?? null,
+      asn: asnStr,
+      org: orgStr,
       latencyMs: ip2locRes?.latencyMs ?? null,
       status: 'ok',
     });
-    riskFlags.proxy = mergeFlag(riskFlags.proxy, ip2loc.is_proxy ?? ip2loc.proxy?.is_public_proxy);
-    riskFlags.vpn = mergeFlag(riskFlags.vpn, ip2loc.proxy?.is_vpn);
-    riskFlags.tor = mergeFlag(riskFlags.tor, ip2loc.proxy?.is_tor);
-    riskFlags.datacenter = mergeFlag(riskFlags.datacenter, ip2loc.proxy?.is_data_center);
-    riskFlags.crawler = mergeFlag(riskFlags.crawler, ip2loc.proxy?.is_web_crawler);
+    candidates.ip2loc = {
+      asn: asnStr,
+      org: orgStr,
+      coords:
+        ip2loc.latitude !== undefined && ip2loc.longitude !== undefined
+          ? { lat: ip2loc.latitude, lon: ip2loc.longitude }
+          : null,
+      timezone: null, // IP2Location returns UTC offset ("+08:00"), not IANA timezone name
+      region: ip2loc.region_name ?? null,
+      city: ip2loc.city_name ?? null,
+    };
+    recordVote('proxy', 'IP2Location', ip2loc.is_proxy ?? ip2loc.proxy?.is_public_proxy);
+    recordVote('vpn', 'IP2Location', ip2loc.proxy?.is_vpn);
+    recordVote('tor', 'IP2Location', ip2loc.proxy?.is_tor);
+    recordVote('datacenter', 'IP2Location', ip2loc.proxy?.is_data_center);
+    recordVote('crawler', 'IP2Location', ip2loc.proxy?.is_web_crawler);
   }
 
   // --- Process ipdata ---
   const ipdata = ipdataRes?.ok ? ipdataRes.data : null;
-  if (ipdata && ipdata.threat) {
-    riskFlags.tor = mergeFlag(riskFlags.tor, ipdata.threat.is_tor);
-    riskFlags.relay = mergeFlag(riskFlags.relay, ipdata.threat.is_icloud_relay);
-    riskFlags.proxy = mergeFlag(riskFlags.proxy, ipdata.threat.is_proxy);
-    riskFlags.datacenter = mergeFlag(riskFlags.datacenter, ipdata.threat.is_datacenter);
-    riskFlags.abuser = mergeFlag(riskFlags.abuser, ipdata.threat.is_known_abuser || ipdata.threat.is_known_attacker);
-    riskFlags.bogon = mergeFlag(riskFlags.bogon, ipdata.threat.is_bogon);
+  if (ipdata) {
+    if (ipdata.country_code) {
+      const cc = ipdata.country_code.toUpperCase();
+      geoItems.push({
+        source: 'ipdata',
+        countryCode: cc,
+        country: countryNameZh(cc, ipdata.country_name ?? '-'),
+        region: ipdata.region ?? null,
+        city: ipdata.city ?? null,
+        asn: ipdata.asn?.asn ?? null,
+        org: ipdata.asn?.name ?? null,
+        latencyMs: ipdataRes?.latencyMs ?? null,
+        status: 'ok',
+      });
+      candidates.ipdata = {
+        asn: ipdata.asn?.asn ?? null,
+        org: ipdata.asn?.name ?? null,
+        coords:
+          ipdata.latitude !== undefined && ipdata.longitude !== undefined
+            ? { lat: ipdata.latitude, lon: ipdata.longitude }
+            : null,
+        timezone: ipdata.time_zone?.name ?? null,
+        region: ipdata.region ?? null,
+        city: ipdata.city ?? null,
+      };
+    }
+    if (ipdata.threat) {
+      recordVote('tor', 'ipdata', ipdata.threat.is_tor);
+      recordVote('vpn', 'ipdata', ipdata.threat.is_vpn);
+      recordVote('relay', 'ipdata', ipdata.threat.is_icloud_relay);
+      recordVote('proxy', 'ipdata', ipdata.threat.is_proxy);
+      recordVote('datacenter', 'ipdata', ipdata.threat.is_datacenter);
+      const hasAbuserField =
+        ipdata.threat.is_known_abuser !== undefined ||
+        ipdata.threat.is_known_attacker !== undefined ||
+        ipdata.threat.is_threat !== undefined;
+      if (hasAbuserField) {
+        recordVote(
+          'abuser',
+          'ipdata',
+          Boolean(
+            ipdata.threat.is_known_abuser ||
+              ipdata.threat.is_known_attacker ||
+              ipdata.threat.is_threat
+          )
+        );
+      }
+      recordVote('bogon', 'ipdata', ipdata.threat.is_bogon);
+    }
   }
 
   // --- Process Ipregistry ---
   const ipreg = ipregRes?.ok ? ipregRes.data : null;
-  if (ipreg?.security) {
-    riskFlags.abuser = mergeFlag(riskFlags.abuser, ipreg.security.is_abuser);
-    riskFlags.bogon = mergeFlag(riskFlags.bogon, ipreg.security.is_bogon);
-    riskFlags.datacenter = mergeFlag(riskFlags.datacenter, ipreg.security.is_cloud_provider);
-    riskFlags.proxy = mergeFlag(riskFlags.proxy, ipreg.security.is_proxy);
-    riskFlags.relay = mergeFlag(riskFlags.relay, ipreg.security.is_relay);
-    riskFlags.tor = mergeFlag(riskFlags.tor, ipreg.security.is_tor);
-    riskFlags.vpn = mergeFlag(riskFlags.vpn, ipreg.security.is_vpn);
+  if (ipreg) {
+    const cc = ipreg.location?.country?.code?.toUpperCase() ?? null;
+    if (cc) {
+      const asnStr = ipreg.connection?.asn ? `AS${ipreg.connection.asn}` : null;
+      const orgStr = ipreg.connection?.organization ?? ipreg.company?.name ?? null;
+      geoItems.push({
+        source: 'Ipregistry',
+        countryCode: cc,
+        country: countryNameZh(cc, ipreg.location?.country?.name ?? '-'),
+        region: ipreg.location?.region?.name ?? null,
+        city: ipreg.location?.city ?? null,
+        asn: asnStr,
+        org: orgStr,
+        latencyMs: ipregRes?.latencyMs ?? null,
+        status: 'ok',
+      });
+      candidates.ipreg = {
+        asn: asnStr,
+        org: orgStr,
+        coords:
+          ipreg.location?.latitude !== undefined && ipreg.location?.longitude !== undefined
+            ? { lat: ipreg.location.latitude, lon: ipreg.location.longitude }
+            : null,
+        timezone: ipreg.time_zone?.id ?? null,
+        region: ipreg.location?.region?.name ?? null,
+        city: ipreg.location?.city ?? null,
+      };
+    }
+    if (ipreg.security) {
+      recordVote('abuser', 'Ipregistry', ipreg.security.is_abuser);
+      recordVote('bogon', 'Ipregistry', ipreg.security.is_bogon);
+      recordVote('datacenter', 'Ipregistry', ipreg.security.is_cloud_provider);
+      recordVote('proxy', 'Ipregistry', ipreg.security.is_proxy);
+      recordVote('relay', 'Ipregistry', ipreg.security.is_relay);
+      recordVote('tor', 'Ipregistry', ipreg.security.is_tor);
+      recordVote('vpn', 'Ipregistry', ipreg.security.is_vpn);
+    }
   }
 
   // --- Process AbuseIPDB ---
   const abuse = abuseRes?.ok ? abuseRes.data?.data : null;
   if (abuse) {
-    riskFlags.tor = mergeFlag(riskFlags.tor, abuse.isTor);
+    recordVote('tor', 'AbuseIPDB', abuse.isTor);
   }
 
-  // --- Build 6-source ISP Type Matrix (matching screenshot layout) ---
+  // --- Resolve best Geo / ASN fields by explicit provider reliability priority ---
+  // Commercial / registered providers take precedence over anonymous free fallbacks.
+  const priorityOrder = ['ipreg', 'ipdata', 'ip2loc', 'ipinfo', 'ipapi', 'ipwho'] as const;
+  let bestAsn: string | null = null;
+  let bestOrg: string | null = null;
+  let bestCoords: { lat: number; lon: number } | null = null;
+  let bestTimezone: string | null = null;
+  let bestRegion: string | null = null;
+  let bestCity: string | null = null;
+
+  for (const key of priorityOrder) {
+    const c = candidates[key];
+    if (!c) continue;
+    if (c.asn) bestAsn ??= c.asn;
+    if (c.org) bestOrg ??= c.org;
+    if (c.coords) bestCoords ??= c.coords;
+    if (c.timezone) bestTimezone ??= c.timezone;
+    if (c.region) bestRegion ??= c.region;
+    if (c.city) bestCity ??= c.city;
+  }
+
+  const { riskFlags, riskFlagEvidence } = resolveRiskFlagsWithConsensus(votes);
+
+  // --- Build 6-source ISP Type Matrix ---
+  const ipinfoHasType = Boolean(
+    ipinfo?.asn?.type || ipinfo?.company?.type || ipinfo?.privacy?.hosting
+  );
+  const ip2locHasType = Boolean(ip2loc?.usage_type);
+
   const ispMatrix: IspSourceRow[] = [
     {
       source: 'AbuseIPDB',
@@ -488,7 +682,13 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
       companyType: 'unknown',
       rawUsage: ip2loc?.usage_type ?? null,
       rawCompany: null,
-      status: !config.keys.ip2location ? 'no_key' : ip2loc ? 'ok' : 'error',
+      status: !config.keys.ip2location
+        ? 'no_key'
+        : ip2loc
+          ? ip2locHasType
+            ? 'ok'
+            : 'skipped'
+          : 'error',
     },
     {
       source: 'ipapi',
@@ -502,7 +702,9 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
     },
     {
       source: 'ipdata',
-      usageType: ipdata ? classifyIspCategory(ipdata.asn?.type) : 'unknown',
+      usageType: ipdata
+        ? classifyIspCategory(ipdata.asn?.type ?? (ipdata.threat?.is_datacenter ? 'hosting' : null))
+        : 'unknown',
       companyType: 'unknown',
       rawUsage: ipdata?.asn?.type ?? null,
       rawCompany: null,
@@ -518,11 +720,15 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
       companyType: ipinfo ? classifyIspCategory(ipinfo.company?.type) : 'unknown',
       rawUsage: ipinfo?.asn?.type ?? null,
       rawCompany: ipinfo?.company?.type ?? null,
-      status: ipinfo ? 'ok' : 'error',
+      status: ipinfo ? (ipinfoHasType ? 'ok' : 'skipped') : 'error',
     },
     {
       source: 'Ipregistry',
-      usageType: ipreg ? classifyIspCategory(ipreg.connection?.type) : 'unknown',
+      usageType: ipreg
+        ? classifyIspCategory(
+            ipreg.connection?.type ?? (ipreg.security?.is_cloud_provider ? 'hosting' : null)
+          )
+        : 'unknown',
       companyType: ipreg ? classifyIspCategory(ipreg.company?.type) : 'unknown',
       rawUsage: ipreg?.connection?.type ?? null,
       rawCompany: ipreg?.company?.type ?? null,
@@ -530,24 +736,62 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
     },
   ];
 
-  // --- Build 5-source Risk Scores (matching screenshot layout) ---
+  // --- Build Risk Scores ---
   const ipapiScore = parseAbuserRatio(ipapi?.asn?.abuser_score ?? ipapi?.company?.abuser_score);
   const dbipThreat = dbip?.threatLevel?.toLowerCase();
   const dbipScore =
     dbipThreat === 'low' ? 10 : dbipThreat === 'medium' ? 50 : dbipThreat === 'high' ? 85 : null;
-  const scamScoreRaw = scamRes?.ok && scamRes.data?.score !== undefined
-    ? Number(scamRes.data.score)
-    : null;
-  const scamScore = scamScoreRaw !== null && Number.isFinite(scamScoreRaw) ? scamScoreRaw : null;
+  const scamScoreRaw =
+    scamRes?.ok && scamRes.data?.score !== undefined ? Number(scamRes.data.score) : null;
+  const scamScore =
+    scamScoreRaw !== null && Number.isFinite(scamScoreRaw) ? scamScoreRaw : null;
+
+  // Derive ipdata risk score from official threat.scores (trust_score / threat_score) or threat flags
+  let ipdataScore: number | null = null;
+  if (ipdata?.threat) {
+    const sc = ipdata.threat.scores;
+    if (sc && typeof sc.trust_score === 'number') {
+      const invertedTrust = Math.max(0, Math.min(100, 100 - sc.trust_score));
+      ipdataScore =
+        typeof sc.threat_score === 'number'
+          ? Math.round((invertedTrust + sc.threat_score) / 2)
+          : invertedTrust;
+    } else if (sc && typeof sc.threat_score === 'number') {
+      ipdataScore = Math.max(0, Math.min(100, Math.round(sc.threat_score)));
+    } else {
+      let heuristic = 0;
+      if (ipdata.threat.is_tor) heuristic += 70;
+      if (ipdata.threat.is_vpn) heuristic += 55;
+      if (ipdata.threat.is_proxy) heuristic += 55;
+      if (ipdata.threat.is_known_abuser || ipdata.threat.is_known_attacker) heuristic += 60;
+      if (ipdata.threat.is_datacenter) heuristic += 25;
+      if ((ipdata.threat.blocklists?.length ?? 0) > 0) {
+        heuristic += Math.min(50, (ipdata.threat.blocklists?.length ?? 0) * 20);
+      }
+      ipdataScore = Math.min(100, heuristic);
+    }
+  }
 
   const riskScores: RiskSourceRow[] = [
     {
       source: 'AbuseIPDB',
       score: abuse?.abuseConfidenceScore ?? null,
-      displayValue: abuse?.abuseConfidenceScore !== undefined ? String(abuse.abuseConfidenceScore) : '-',
+      displayValue:
+        abuse?.abuseConfidenceScore !== undefined ? String(abuse.abuseConfidenceScore) : '-',
       level: scoreToRiskLevel(abuse?.abuseConfidenceScore),
       status: !config.keys.abuseipdb ? 'no_key' : abuse ? 'ok' : 'error',
     },
+    ...(config.keys.ipdata
+      ? [
+          {
+            source: 'ipdata',
+            score: ipdataScore,
+            displayValue: ipdataScore !== null ? String(ipdataScore) : '-',
+            level: scoreToRiskLevel(ipdataScore),
+            status: ipdata ? ('ok' as const) : ('error' as const),
+          },
+        ]
+      : []),
     {
       source: 'DB-IP',
       score: dbipScore,
@@ -560,14 +804,26 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
             : dbipThreat === 'high'
               ? 'high'
               : 'unknown',
-      status: !config.keys.dbip ? 'no_key' : dbipThreat ? 'ok' : 'error',
+      status: !config.keys.dbip
+        ? 'no_key'
+        : dbip
+          ? dbipThreat
+            ? 'ok'
+            : 'skipped'
+          : 'error',
     },
     {
       source: 'IP2Location',
       score: ip2loc?.fraud_score ?? null,
       displayValue: ip2loc?.fraud_score !== undefined ? String(ip2loc.fraud_score) : '-',
       level: scoreToRiskLevel(ip2loc?.fraud_score),
-      status: !config.keys.ip2location ? 'no_key' : ip2loc?.fraud_score !== undefined ? 'ok' : 'error',
+      status: !config.keys.ip2location
+        ? 'no_key'
+        : ip2loc
+          ? ip2loc.fraud_score !== undefined
+            ? 'ok'
+            : 'skipped'
+          : 'error',
     },
     {
       source: 'ipapi',
@@ -594,6 +850,7 @@ export async function probeAllProviders(ip: string): Promise<ProviderBundle> {
     ispMatrix,
     riskScores,
     riskFlags,
+    riskFlagEvidence,
     bestAsn,
     bestOrg,
     bestCoords,

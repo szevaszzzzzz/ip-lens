@@ -1,16 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import {
-  Activity,
-  Cpu,
-  Layers,
-  Loader2,
-  RefreshCw,
-  Shield,
-  Sparkles,
-  Terminal,
-} from 'lucide-react';
+import { Loader2, RefreshCw } from 'lucide-react';
 import type { ProbeReport } from '@ip-lens/shared';
 import {
   fetchDemoReport,
@@ -18,6 +9,7 @@ import {
   fetchRecentReports,
   subscribeProbeStream,
 } from '../lib/api';
+import { localizeStreamError, useI18n } from '../lib/i18n';
 import {
   evaluateEnvironmentConsistency,
   probeBrowserFingerprint,
@@ -26,42 +18,34 @@ import {
   probeMultiRouteExits,
   probeWebRtcLeak,
 } from '../probes/browserProbes';
-import {
-  AgentAndMailPanel,
-  FingerprintPanel,
-  GeoAndDnsblPanel,
-  LeakAndRoutingPanel,
-  PurityBanner,
-} from './DiagnosticsPanels';
-import { IpQualityCard } from './IpQualityCard';
+import { CartographicHero } from './CartographicHero';
+import { TechnicalDetailsGrid } from './TechnicalDetailsGrid';
 
-export type WorkspaceTab = 'overview' | 'compare' | 'leak' | 'fingerprint' | 'agent';
-
-const TABS: Array<{ id: WorkspaceTab; label: string; icon: typeof Shield }> = [
-  { id: 'overview', label: 'IP 质量卡片', icon: Shield },
-  { id: 'compare', label: '多源对比 & 黑名单', icon: Layers },
-  { id: 'leak', label: '泄露与出口', icon: Activity },
-  { id: 'fingerprint', label: '浏览器指纹', icon: Cpu },
-  { id: 'agent', label: 'VPS 一键探针', icon: Terminal },
-];
+export type WorkspaceTab = 'risk' | 'geo' | 'agent';
 
 export function ProbeWorkspace({
   mode,
   targetIp,
   savedReport,
-  activeTab,
-  onTabChange,
 }: {
   mode: 'self' | 'ip' | 'saved';
   targetIp?: string;
   savedReport?: ProbeReport;
-  activeTab: WorkspaceTab;
-  onTabChange: (tab: WorkspaceTab) => void;
+  activeTab?: WorkspaceTab;
+  onTabChange?: (tab: WorkspaceTab) => void;
 }) {
+  const { lang } = useI18n();
   const navigate = useNavigate();
+  const detailsRef = useRef<HTMLDivElement | null>(null);
+  const agentRef = useRef<HTMLDivElement | null>(null);
+
   const [streamReport, setStreamReport] = useState<ProbeReport | null>(null);
-  const [streamStage, setStreamStage] = useState<string>('');
-  const [streamError, setStreamError] = useState<{ code?: string; message: string } | null>(null);
+  const [streamStageKey, setStreamStageKey] = useState<string>('');
+  const [streamError, setStreamError] = useState<{
+    code?: string;
+    message: string;
+    ip?: string;
+  } | null>(null);
   const [streamLoading, setStreamLoading] = useState(mode !== 'saved');
   const [demoProfile, setDemoProfile] = useState<'residential' | 'datacenter' | 'highrisk' | null>(
     null
@@ -87,7 +71,6 @@ export function ProbeWorkspace({
     staleTime: Infinity,
   });
 
-  // SSE streaming probe for 'self' and 'ip' modes
   useEffect(() => {
     if (mode === 'saved' || demoProfile) {
       setStreamLoading(false);
@@ -95,29 +78,23 @@ export function ProbeWorkspace({
     }
     setStreamLoading(true);
     setStreamError(null);
-    setStreamStage('正在建立实时探测通道...');
+    setStreamStageKey('connecting');
 
     const unsub = subscribeProbeStream(
       { ip: targetIp, refresh: refreshTick > 0 },
       {
         onStage: (stage) => {
-          const map: Record<string, string> = {
-            local_geo: '本地 GeoLite2 命中，继续并发探测...',
-            rdap: '已完成 RIR/RDAP 注册地与原生 IP 校验...',
-            dnsbl: '已完成 16 组 DNSBL 实时黑名单扫描...',
-            providers: '已完成多源 ISP 类型与风控聚合...',
-          };
-          setStreamStage(map[stage] ?? `阶段完成: ${stage}`);
+          setStreamStageKey(stage);
         },
         onComplete: (rep) => {
           setStreamReport(rep);
           setStreamLoading(false);
-          setStreamStage('');
+          setStreamStageKey('');
         },
         onError: (err) => {
-          setStreamError({ code: err.error, message: err.message });
+          setStreamError({ code: err.error, message: err.message, ip: err.ip });
           setStreamLoading(false);
-          setStreamStage('');
+          setStreamStageKey('');
         },
       }
     );
@@ -131,7 +108,8 @@ export function ProbeWorkspace({
       ? (savedReport ?? null)
       : streamReport;
 
-  // Browser-side parallel probes (only meaningful when visiting live in 'self' mode or leak/fingerprint tabs)
+  const isSelfMode = mode === 'self' && !demoProfile;
+
   const { data: webrtc } = useQuery({
     queryKey: ['browser-webrtc', activeReport?.basic.ip],
     queryFn: () => probeWebRtcLeak(activeReport?.basic.ip),
@@ -147,7 +125,7 @@ export function ProbeWorkspace({
   const { data: clientUnlocks, isLoading: loadingClientUnlocks } = useQuery({
     queryKey: ['client-service-latency'],
     queryFn: probeClientServiceLatency,
-    enabled: mode === 'self' && !demoProfile,
+    enabled: isSelfMode,
     staleTime: 60_000,
   });
 
@@ -173,30 +151,62 @@ export function ProbeWorkspace({
     );
   }, [activeReport]);
 
+  const streamStageLabel = useMemo(() => {
+    const zhMap: Record<string, string> = {
+      connecting: '正在连接实时探测流...',
+      local_geo: '命中本地离线 IP 库...',
+      rdap: '已完成 RIR / RDAP 注册归属校验...',
+      dnsbl: '已完成实时 UDP DNSBL 黑名单扫描...',
+      providers: '已完成多源风控与网络类型聚合...',
+    };
+    const enMap: Record<string, string> = {
+      connecting: 'Connecting to probe stream...',
+      local_geo: 'Local MMDB hit...',
+      rdap: 'RIR / RDAP registration verified...',
+      dnsbl: 'Realtime UDP DNSBL blacklists scanned...',
+      providers: 'Multi-source threat & ISP aggregated...',
+    };
+    const map = lang === 'zh' ? zhMap : enMap;
+    return (
+      map[streamStageKey] ??
+      (lang === 'zh' ? '正在聚合多源 IP 情报...' : 'Probing IP intelligence...')
+    );
+  }, [streamStageKey, lang]);
+
+  const demoItems = [
+    ['residential', lang === 'zh' ? '原生家宽' : 'Residential'],
+    ['datacenter', lang === 'zh' ? '机房 VPS' : 'Datacenter'],
+    ['highrisk', lang === 'zh' ? '高危代理' : 'High-Risk'],
+  ] as const;
+
   return (
-    <div className="space-y-5">
-      {/* Demo / Mode Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1 text-xs text-zinc-500">
-            <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-            <span>快速演示场景:</span>
+    <div className="w-full">
+      {/* Ultra-thin top utility bar */}
+      <div className="w-full bg-[#fafafa] border-b border-neutral-200/90 px-5 sm:px-8 h-8 flex items-center justify-between gap-4 text-[11px] font-mono">
+        <div className="flex items-center gap-3 overflow-x-auto whitespace-nowrap">
+          <span className="text-blue-600 font-semibold">
+            {lang === 'zh' ? '• 实时' : '• LIVE'}
           </span>
-          {(
-            [
-              ['residential', '原生家宽 (图例)'],
-              ['datacenter', '广播机房 VPS'],
-              ['highrisk', '高危代理/Tor'],
-            ] as const
-          ).map(([key, label]) => (
+          <span className="text-neutral-500 hidden sm:inline">
+            {cfg
+              ? lang === 'zh'
+                ? `已启用 ${cfg.configuredProviders.length} 个数据源`
+                : `${cfg.configuredProviders.length} providers active`
+              : lang === 'zh'
+                ? '自建探测引擎'
+                : 'Self-hosted engine'}
+          </span>
+          <span className="text-neutral-300">|</span>
+          <span className="text-neutral-400">{lang === 'zh' ? '演示：' : 'DEMO:'}</span>
+          {demoItems.map(([key, label]) => (
             <button
               key={key}
               type="button"
               onClick={() => setDemoProfile(demoProfile === key ? null : key)}
-              className={`px-2.5 py-1 rounded-lg text-xs border transition ${
+              className={`underline-offset-4 transition ${
                 demoProfile === key
-                  ? 'bg-emerald-500/18 text-emerald-300 border-emerald-500/35'
-                  : 'bg-white/[0.03] hover:bg-white/[0.07] text-zinc-300 border-white/8'
+                  ? 'text-neutral-900 font-semibold underline'
+                  : 'text-neutral-500 hover:text-neutral-900 hover:underline'
               }`}
             >
               {label}
@@ -206,119 +216,104 @@ export function ProbeWorkspace({
             <button
               type="button"
               onClick={() => setDemoProfile(null)}
-              className="px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 underline"
+              className="text-rose-600 hover:underline"
             >
-              退出演示
+              {lang === 'zh' ? '[退出演示]' : '[Exit]'}
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          {mode !== 'saved' && !demoProfile && (
-            <button
-              type="button"
-              onClick={() => setRefreshTick((t) => t + 1)}
-              disabled={streamLoading}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/8 px-3 py-1.5 text-xs text-zinc-200 transition disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${streamLoading ? 'animate-spin' : ''}`} />
-              <span>强制重测</span>
-            </button>
-          )}
-        </div>
+        {mode !== 'saved' && !demoProfile && (
+          <button
+            type="button"
+            onClick={() => setRefreshTick((t) => t + 1)}
+            disabled={streamLoading}
+            className="shrink-0 inline-flex items-center gap-1.5 text-neutral-600 hover:text-neutral-950 transition disabled:opacity-40"
+          >
+            <RefreshCw className={`w-3 h-3 ${streamLoading ? 'animate-spin' : ''}`} />
+            <span>{lang === 'zh' ? '刷新' : 'REFRESH'}</span>
+          </button>
+        )}
       </div>
 
-      {/* Private IP or Network Error Notice */}
+      {/* Error / Private IP state */}
       {streamError && !demoProfile && (
-        <div className="card-surface p-5 border-amber-500/30 bg-amber-500/[0.05] space-y-3">
-          <div className="text-sm font-medium text-amber-300">{streamError.message}</div>
-          <div className="flex flex-wrap gap-2">
+        <div className="max-w-3xl mx-auto my-12 px-6 py-8 border border-neutral-200 bg-white space-y-4">
+          <div className="text-[10px] font-mono uppercase tracking-widest text-amber-600">
+            {lang === 'zh'
+              ? '• 检测到局域网 / 保留地址'
+              : '• LOCAL / PRIVATE NETWORK DETECTED'}
+          </div>
+          <div className="text-base font-semibold text-neutral-900">
+            {localizeStreamError(streamError, lang)}
+          </div>
+          <div className="flex flex-wrap gap-2.5 pt-1">
             <button
               type="button"
               onClick={() => setDemoProfile('residential')}
-              className="px-3 py-1.5 rounded-lg text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/30 transition"
+              className="px-4 py-2 rounded-[2px] bg-neutral-900 text-white font-mono text-[11px] uppercase tracking-wider hover:bg-blue-600 transition"
             >
-              预览「加拿大原生家宽」完整报告
+              {lang === 'zh' ? '预览演示地图 →' : 'Preview Demo Map →'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void navigate({ to: '/ip/$addr', params: { addr: '34.146.217.92' } })}
+              className="px-4 py-2 rounded-[2px] border border-neutral-300 text-neutral-800 font-mono text-[11px] hover:border-neutral-900 transition"
+            >
+              {lang === 'zh' ? '检测 34.146.217.92' : 'Inspect 34.146.217.92'}
             </button>
             <button
               type="button"
               onClick={() => void navigate({ to: '/ip/$addr', params: { addr: '1.1.1.1' } })}
-              className="px-3 py-1.5 rounded-lg text-xs bg-white/8 text-zinc-200 border border-white/10 hover:bg-white/12 transition"
+              className="px-4 py-2 rounded-[2px] border border-neutral-300 text-neutral-800 font-mono text-[11px] hover:border-neutral-900 transition"
             >
-              实时探测 1.1.1.1
-            </button>
-            <button
-              type="button"
-              onClick={() => void navigate({ to: '/ip/$addr', params: { addr: '8.8.8.8' } })}
-              className="px-3 py-1.5 rounded-lg text-xs bg-white/8 text-zinc-200 border border-white/10 hover:bg-white/12 transition"
-            >
-              实时探测 8.8.8.8
+              {lang === 'zh' ? '检测 1.1.1.1' : 'Inspect 1.1.1.1'}
             </button>
           </div>
         </div>
       )}
 
-      {/* Loading Indicator */}
+      {/* Loading state */}
       {(streamLoading || demoLoading) && !activeReport && (
-        <div className="card-surface p-10 flex flex-col items-center justify-center gap-3 text-zinc-400">
-          <Loader2 className="w-6 h-6 animate-spin text-emerald-400" />
-          <div className="text-sm text-zinc-200">正在多源并发探测 IP 质量与风险...</div>
-          {streamStage && <div className="text-xs text-zinc-500">{streamStage}</div>}
+        <div className="h-[640px] flex flex-col items-center justify-center gap-3 bg-[#fafafa] border-b border-neutral-200">
+          <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+          <div className="text-xs font-mono text-neutral-600">{streamStageLabel}</div>
         </div>
       )}
 
-      {/* Main Results */}
+      {/* Full-bleed Cartographic Hero + Swiss Technical Details Sheet */}
       {activeReport && (
         <>
-          <PurityBanner report={activeReport} />
+          <CartographicHero
+            report={activeReport}
+            cfg={cfg}
+            isSelfMode={isSelfMode}
+            webrtc={webrtc}
+            consistency={consistency}
+            clientUnlocks={isSelfMode ? clientUnlocks : undefined}
+            onJumpDetails={() =>
+              detailsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
+            onJumpAgent={() =>
+              agentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
+          />
 
-          {/* Navigation Tabs (URL-synced via TanStack Router Search Params) */}
-          <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-[#111318] border border-white/8">
-            {TABS.map(({ id, label, icon: Icon }) => {
-              const active = activeTab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => onTabChange(id)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition ${
-                    active
-                      ? 'bg-white/10 text-zinc-100 shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {activeTab === 'overview' && (
-            <IpQualityCard
-              report={activeReport}
-              clientUnlocks={mode === 'self' && !demoProfile ? clientUnlocks : undefined}
-              loadingClientUnlocks={mode === 'self' && !demoProfile && loadingClientUnlocks}
-            />
-          )}
-
-          {activeTab === 'compare' && <GeoAndDnsblPanel report={activeReport} />}
-
-          {activeTab === 'leak' && (
-            <LeakAndRoutingPanel
-              report={activeReport}
-              webrtc={webrtc}
-              consistency={consistency}
-              routes={routes}
-              dnsLeak={dnsLeak}
-            />
-          )}
-
-          {activeTab === 'fingerprint' && <FingerprintPanel fp={fingerprint} />}
-
-          {activeTab === 'agent' && (
-            <AgentAndMailPanel cfg={cfg} report={activeReport} recentReports={recentReports} />
-          )}
+          <TechnicalDetailsGrid
+            report={activeReport}
+            cfg={cfg}
+            isSelfMode={isSelfMode}
+            webrtc={webrtc}
+            consistency={consistency}
+            routes={routes}
+            dnsLeak={dnsLeak}
+            fingerprint={fingerprint}
+            clientUnlocks={isSelfMode ? clientUnlocks : undefined}
+            loadingClientUnlocks={isSelfMode && loadingClientUnlocks}
+            recentReports={recentReports}
+            detailsRef={detailsRef}
+            agentRef={agentRef}
+          />
         </>
       )}
     </div>

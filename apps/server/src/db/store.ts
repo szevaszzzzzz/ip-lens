@@ -52,6 +52,10 @@ export class SingleflightCache<T extends object> {
   size(): number {
     return this.cache.size;
   }
+
+  clear(): void {
+    this.cache.clear();
+  }
 }
 
 export interface ReportSummaryItem {

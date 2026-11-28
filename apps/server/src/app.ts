@@ -15,9 +15,9 @@ import {
   type ProbeReport,
   type PublicConfig,
 } from '@ip-lens/shared';
-import { config, listConfiguredProviders, MONOREPO_ROOT } from './config.ts';
+import { config, listConfiguredProviders, MONOREPO_ROOT, watchEnvFile } from './config.ts';
 import { AppDatabase, SingleflightCache } from './db/store.ts';
-import { runFullIpProbe } from './probes/aggregator.ts';
+import { clearProviderLayerCache, runFullIpProbe } from './probes/aggregator.ts';
 import { generateAgentScript } from './probes/agent-script.ts';
 import { buildDemoReport, type DemoProfileKey } from './probes/demo.ts';
 import { startDnsLeakServer, type DnsLeakServerHandle } from './probes/dns-leak-server.ts';
@@ -80,7 +80,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
 
   await app.register(cors, { origin: true });
   await app.register(helmet, {
-    contentSecurityPolicy: false, // Allows WebRTC STUN & client latency probes
+    contentSecurityPolicy: false, // Allows WebRTC STUN, vector map tiles & client latency probes
+    crossOriginResourcePolicy: false,
+    crossOriginEmbedderPolicy: false,
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   });
   await app.register(rateLimit, {
     max: config.rateLimitPerMin,
@@ -89,7 +92,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   });
 
   const db = new AppDatabase(options.dataDir ?? config.dataDir, config.reportMaxItems);
-  const probeCache = new SingleflightCache<ProbeReport>(2000, config.cacheTtlRiskMs);
+  const reportCacheTtlMs = Math.min(config.cacheTtlRiskMs, config.cacheTtlDnsblMs);
+  const probeCache = new SingleflightCache<ProbeReport>(2000, reportCacheTtlMs);
+  const stopEnvWatch = watchEnvFile((providers) => {
+    probeCache.clear();
+    clearProviderLayerCache();
+    app.log.info({ providers }, '.env updated — reloaded API keys and cleared probe cache');
+  });
   const mmStatus = await initMaxMind();
   app.log.info(mmStatus, 'MaxMind local MMDB status');
 
@@ -210,13 +219,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
       if (forceRefresh) {
         const fresh = await runFullIpProbe(targetIp, {
           sourceMode: isSearch ? 'search' : 'web',
+          forceRefresh: true,
           requestMeta: isSearch ? undefined : meta,
         });
-        probeCache.set(cacheKey, fresh, config.cacheTtlRiskMs);
+        probeCache.set(cacheKey, fresh, reportCacheTtlMs);
         return fresh;
       }
 
-      const { value, hit } = await probeCache.getOrSet(cacheKey, config.cacheTtlRiskMs, () =>
+      const { value, hit } = await probeCache.getOrSet(cacheKey, reportCacheTtlMs, () =>
         runFullIpProbe(targetIp, {
           sourceMode: isSearch ? 'search' : 'web',
           requestMeta: isSearch ? undefined : meta,
@@ -293,6 +303,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
       try {
         const report = await runFullIpProbe(targetIp, {
           sourceMode: isSearch ? 'search' : 'web',
+          forceRefresh,
           requestMeta: isSearch ? undefined : meta,
           callbacks: {
             onStage: (stage, payload) => {
@@ -302,7 +313,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
             },
           },
         });
-        probeCache.set(cacheKey, report, config.cacheTtlRiskMs);
+        probeCache.set(cacheKey, report, reportCacheTtlMs);
         sendEvent('complete', report);
       } catch (err) {
         sendEvent('error', { error: 'probe_failed', message: (err as Error).message });
@@ -445,6 +456,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   }
 
   app.addHook('onClose', async () => {
+    stopEnvWatch();
     if (dnsHandle) await dnsHandle.close();
     db.close();
   });

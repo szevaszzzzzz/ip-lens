@@ -54,10 +54,43 @@ export const COUNTRY_MAP: Record<string, CountryMeta> = {
   IL: { zh: '以色列', en: 'Israel', flag: '🇮🇱', langs: ['he'] },
 };
 
-export function countryNameZh(code: string | null | undefined, fallback = '-'): string {
+export type UiLang = 'zh' | 'en';
+
+let enRegionNames: Intl.DisplayNames | null = null;
+let zhRegionNames: Intl.DisplayNames | null = null;
+
+function getRegionDisplayName(code: string, lang: UiLang): string | null {
+  if (typeof Intl === 'undefined' || typeof Intl.DisplayNames !== 'function') return null;
+  try {
+    if (lang === 'en') {
+      enRegionNames ??= new Intl.DisplayNames(['en'], { type: 'region' });
+      const res = enRegionNames.of(code);
+      return res && res !== code ? res : null;
+    }
+    zhRegionNames ??= new Intl.DisplayNames(['zh-CN'], { type: 'region' });
+    const res = zhRegionNames.of(code);
+    return res && res !== code ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+export function countryName(
+  code: string | null | undefined,
+  lang: UiLang = 'zh',
+  fallback = '-'
+): string {
   if (!code) return fallback;
   const upper = code.toUpperCase().trim();
-  return COUNTRY_MAP[upper]?.zh ?? (fallback !== '-' ? fallback : upper);
+  const meta = COUNTRY_MAP[upper];
+  if (meta) return lang === 'en' ? meta.en : meta.zh;
+  const intlName = getRegionDisplayName(upper, lang);
+  if (intlName) return intlName;
+  return fallback !== '-' ? fallback : upper;
+}
+
+export function countryNameZh(code: string | null | undefined, fallback = '-'): string {
+  return countryName(code, 'zh', fallback);
 }
 
 export function countryFlag(code: string | null | undefined): string {

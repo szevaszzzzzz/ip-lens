@@ -110,12 +110,31 @@ export const RiskFlagsSchema = Type.Object({
 });
 export type RiskFlags = Static<typeof RiskFlagsSchema>;
 
+export const RiskFlagEvidenceItemSchema = Type.Object({
+  positive: Type.Array(Type.String()),
+  total: Type.Number(),
+});
+export type RiskFlagEvidenceItem = Static<typeof RiskFlagEvidenceItemSchema>;
+
+export const RiskFlagEvidenceSchema = Type.Object({
+  proxy: Type.Optional(RiskFlagEvidenceItemSchema),
+  vpn: Type.Optional(RiskFlagEvidenceItemSchema),
+  tor: Type.Optional(RiskFlagEvidenceItemSchema),
+  datacenter: Type.Optional(RiskFlagEvidenceItemSchema),
+  relay: Type.Optional(RiskFlagEvidenceItemSchema),
+  crawler: Type.Optional(RiskFlagEvidenceItemSchema),
+  abuser: Type.Optional(RiskFlagEvidenceItemSchema),
+  bogon: Type.Optional(RiskFlagEvidenceItemSchema),
+});
+export type RiskFlagEvidence = Static<typeof RiskFlagEvidenceSchema>;
+
 export const DnsblEntrySchema = Type.Object({
   zone: Type.String(),
   name: Type.String(),
   listed: Type.Boolean(),
   code: Nullable(Type.String()),
   weight: Type.Number(),
+  status: Type.Optional(SourceStatusSchema),
 });
 export type DnsblEntry = Static<typeof DnsblEntrySchema>;
 
@@ -138,6 +157,76 @@ export const PuritySummarySchema = Type.Object({
   }),
 });
 export type PuritySummary = Static<typeof PuritySummarySchema>;
+
+export const DeveloperVerdictSchema = Type.Object({
+  status: Type.Union([
+    Type.Literal('clean'),
+    Type.Literal('caution'),
+    Type.Literal('dirty'),
+  ]),
+  headline: Type.String(),
+  ipKind: Type.Union([
+    Type.Literal('residential'),
+    Type.Literal('mobile'),
+    Type.Literal('business'),
+    Type.Literal('datacenter'),
+    Type.Literal('proxy_vpn'),
+    Type.Literal('unknown'),
+  ]),
+  ipKindLabel: Type.String(),
+  locationConsistent: Type.Boolean(),
+  locationSummary: Type.String(),
+  redFlags: Type.Array(Type.String()),
+  cleanSignals: Type.Array(Type.String()),
+});
+export type DeveloperVerdict = Static<typeof DeveloperVerdictSchema>;
+
+export const AiStabilityStatusSchema = Type.Union([
+  Type.Literal('stable'),
+  Type.Literal('caution'),
+  Type.Literal('blocked'),
+]);
+export type AiStabilityStatus = Static<typeof AiStabilityStatusSchema>;
+
+export const AiServiceIdSchema = Type.Union([
+  Type.Literal('claude'),
+  Type.Literal('gemini'),
+  Type.Literal('codex'),
+]);
+export type AiServiceId = Static<typeof AiServiceIdSchema>;
+
+export const AiReasonCodeSchema = Type.Union([
+  Type.Literal('unsupported_region'),
+  Type.Literal('probe_blocked'),
+  Type.Literal('tor_exit'),
+  Type.Literal('proxy_vpn'),
+  Type.Literal('abuse_or_dnsbl'),
+  Type.Literal('geo_drift_restricted'),
+  Type.Literal('geo_drift'),
+  Type.Literal('single_source_alert'),
+  Type.Literal('datacenter_strict'),
+  Type.Literal('datacenter_moderate'),
+  Type.Literal('webrtc_leak'),
+  Type.Literal('unreachable'),
+  Type.Literal('clean_residential'),
+  Type.Literal('clean_datacenter'),
+  Type.Literal('clean_network'),
+]);
+export type AiReasonCode = Static<typeof AiReasonCodeSchema>;
+
+export const AiServiceStabilitySchema = Type.Object({
+  id: AiServiceIdSchema,
+  name: Type.Union([Type.Literal('Claude'), Type.Literal('Gemini'), Type.Literal('Codex')]),
+  status: AiStabilityStatusSchema,
+  reasonCode: AiReasonCodeSchema,
+});
+export type AiServiceStability = Static<typeof AiServiceStabilitySchema>;
+
+export const AiStabilitySummarySchema = Type.Object({
+  overall: AiStabilityStatusSchema,
+  services: Type.Array(AiServiceStabilitySchema),
+});
+export type AiStabilitySummary = Static<typeof AiStabilitySummarySchema>;
 
 export const ServiceUnlockItemSchema = Type.Object({
   id: Type.String(),
@@ -199,8 +288,11 @@ export const ProbeReportSchema = Type.Object({
   ispMatrix: Type.Array(IspSourceRowSchema),
   riskScores: Type.Array(RiskSourceRowSchema),
   riskFlags: RiskFlagsSchema,
+  riskFlagEvidence: Type.Optional(RiskFlagEvidenceSchema),
   dnsbl: DnsblSummarySchema,
   purity: PuritySummarySchema,
+  verdict: DeveloperVerdictSchema,
+  aiStability: Type.Optional(AiStabilitySummarySchema),
   unlocks: Type.Array(ServiceUnlockItemSchema),
   mail: Type.Optional(Type.Array(MailProbeItemSchema)),
   requestMeta: Type.Optional(RequestMetaSchema),

@@ -68,9 +68,12 @@ else
 fi
 
 # 4. Gemini
-GM_BODY="\$(curl -sS -L --max-time 6 -A "\$UA" "https://gemini.google.com/" || true)"
-if printf '%s' "\$GM_BODY" | grep -q "45631641,null,true"; then
-  add_unlock "gemini" "Gemini" "ai" "unlocked" "\$CG_LOC" "解锁\${CG_LOC:+ · \$CG_LOC}"
+GM_HDR_BODY="\$(curl -sS -i -L --max-time 6 -A "\$UA" "https://gemini.google.com/" || true)"
+GM_LOC="\$(printf '%s' "\$GM_HDR_BODY" | sed -n 's/.*,\\"\\([A-Z][A-Z]\\)\\",\\"en\\".*/\\1/p' | head -n1)"
+if printf '%s' "\$GM_HDR_BODY" | grep -q "45631641,null,true"; then
+  add_unlock "gemini" "Gemini" "ai" "unlocked" "\$GM_LOC" "解锁\${GM_LOC:+ · \$GM_LOC}"
+elif printf '%s' "\$GM_HDR_BODY" | grep -qiE "HTTP/[0-9.]+ 200" && ! printf '%s' "\$GM_HDR_BODY" | grep -qiE "gemini\.google\.com/faq|not available in your country|unsupported"; then
+  add_unlock "gemini" "Gemini" "ai" "unlocked" "\$GM_LOC" "解锁\${GM_LOC:+ · \$GM_LOC}"
 else
   add_unlock "gemini" "Gemini" "ai" "blocked" "" "屏蔽"
 fi

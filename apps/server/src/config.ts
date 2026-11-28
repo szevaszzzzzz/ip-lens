@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const MONOREPO_ROOT = path.resolve(__dirname, '../../..');
 
-function loadDotEnv(envPath: string): void {
+function loadDotEnv(envPath: string, overrideEmpty = true): void {
   if (!fs.existsSync(envPath)) return;
   const raw = fs.readFileSync(envPath, 'utf8');
   for (const line of raw.split(/\r?\n/)) {
@@ -21,13 +21,14 @@ function loadDotEnv(envPath: string): void {
     ) {
       val = val.slice(1, -1);
     }
-    if (!(key in process.env)) {
+    if (overrideEmpty ? !process.env[key] : true) {
       process.env[key] = val;
     }
   }
 }
 
-loadDotEnv(path.join(MONOREPO_ROOT, '.env'));
+const DOT_ENV_PATH = path.join(MONOREPO_ROOT, '.env');
+loadDotEnv(DOT_ENV_PATH, true);
 
 function readBool(key: string, fallback: boolean): boolean {
   const v = process.env[key];
@@ -87,7 +88,30 @@ export const config = {
     scamalyticsKey: readStr('SCAMALYTICS_API_KEY'),
     scamalyticsUser: readStr('SCAMALYTICS_USER'),
   },
-} as const;
+};
+
+export function reloadApiKeysFromEnv(): void {
+  if (!fs.existsSync(DOT_ENV_PATH)) return;
+  loadDotEnv(DOT_ENV_PATH, false);
+  config.keys.abuseipdb = readStr('ABUSEIPDB_API_KEY');
+  config.keys.ipinfo = readStr('IPINFO_TOKEN');
+  config.keys.ip2location = readStr('IP2LOCATION_API_KEY');
+  config.keys.ipdata = readStr('IPDATA_API_KEY');
+  config.keys.ipregistry = readStr('IPREGISTRY_API_KEY');
+  config.keys.ipapiIs = readStr('IPAPI_IS_API_KEY');
+  config.keys.dbip = readStr('DBIP_API_KEY');
+  config.keys.scamalyticsKey = readStr('SCAMALYTICS_API_KEY');
+  config.keys.scamalyticsUser = readStr('SCAMALYTICS_USER');
+}
+
+export function watchEnvFile(onReload?: (providers: string[]) => void): () => void {
+  const listener = () => {
+    reloadApiKeysFromEnv();
+    onReload?.(listConfiguredProviders());
+  };
+  fs.watchFile(DOT_ENV_PATH, { interval: 2000, persistent: false }, listener);
+  return () => fs.unwatchFile(DOT_ENV_PATH, listener);
+}
 
 export function listConfiguredProviders(): string[] {
   const list = ['RDAP', 'DNSBL', 'ipwho.is', 'ipapi', 'IPinfo'];

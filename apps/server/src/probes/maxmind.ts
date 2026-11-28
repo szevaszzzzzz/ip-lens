@@ -4,11 +4,20 @@ import { config } from '../config.ts';
 
 let cityReader: Reader<CityResponse> | null = null;
 let asnReader: Reader<AsnResponse> | null = null;
+let localSourceLabel = 'MaxMind (本地)';
 let initialized = false;
 
-export async function initMaxMind(): Promise<{ cityLoaded: boolean; asnLoaded: boolean }> {
+export async function initMaxMind(): Promise<{
+  cityLoaded: boolean;
+  asnLoaded: boolean;
+  sourceLabel: string;
+}> {
   if (initialized) {
-    return { cityLoaded: Boolean(cityReader), asnLoaded: Boolean(asnReader) };
+    return {
+      cityLoaded: Boolean(cityReader),
+      asnLoaded: Boolean(asnReader),
+      sourceLabel: localSourceLabel,
+    };
   }
   initialized = true;
 
@@ -28,11 +37,24 @@ export async function initMaxMind(): Promise<{ cityLoaded: boolean; asnLoaded: b
     }
   }
 
-  return { cityLoaded: Boolean(cityReader), asnLoaded: Boolean(asnReader) };
+  const dbType =
+    cityReader?.metadata?.databaseType ?? asnReader?.metadata?.databaseType ?? '';
+  if (/dbip/i.test(dbType)) {
+    localSourceLabel = 'DB-IP Lite (本地)';
+  } else {
+    localSourceLabel = 'MaxMind (本地)';
+  }
+
+  return {
+    cityLoaded: Boolean(cityReader),
+    asnLoaded: Boolean(asnReader),
+    sourceLabel: localSourceLabel,
+  };
 }
 
 export interface LocalMaxMindResult {
   ok: boolean;
+  sourceLabel: string;
   countryCode: string | null;
   country: string | null;
   region: string | null;
@@ -48,6 +70,7 @@ export function lookupMaxMind(ip: string): LocalMaxMindResult {
   if (!cityReader && !asnReader) {
     return {
       ok: false,
+      sourceLabel: localSourceLabel,
       countryCode: null,
       country: null,
       region: null,
@@ -65,6 +88,7 @@ export function lookupMaxMind(ip: string): LocalMaxMindResult {
 
   return {
     ok: Boolean(city || asn),
+    sourceLabel: localSourceLabel,
     countryCode: city?.country?.iso_code ?? null,
     country: city?.country?.names?.['zh-CN'] ?? city?.country?.names?.en ?? null,
     region: city?.subdivisions?.[0]?.names?.['zh-CN'] ?? city?.subdivisions?.[0]?.names?.en ?? null,
