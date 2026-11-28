@@ -521,19 +521,17 @@ export function TechnicalDetailsGrid({
                   {consistency?.browserTimezone ?? '-'} · {consistency?.browserLang ?? '-'}
                 </span>
               </div>
-              <div className="flex justify-between gap-4 px-4 py-2.5">
-                <span className="text-neutral-500 shrink-0">
-                  {lang === 'zh' ? '自建 UDP:53 DNS 泄露' : 'Self-Hosted UDP:53 DNS Leak'}
-                </span>
-                <span className="font-mono text-neutral-600 text-right truncate">
-                  {dnsLeak?.enabled
-                    ? dnsLeak.resolvers.map((r) => r.resolverIp).join(', ') ||
-                      (lang === 'zh' ? '未捕获' : 'No hits')
-                    : lang === 'zh'
-                      ? '未开启 (.env)'
-                      : 'Disabled (.env)'}
-                </span>
-              </div>
+              {dnsLeak?.enabled && (
+                <div className="flex justify-between gap-4 px-4 py-2.5">
+                  <span className="text-neutral-500 shrink-0">
+                    {lang === 'zh' ? '自建 UDP:53 DNS 泄露' : 'Self-Hosted UDP:53 DNS Leak'}
+                  </span>
+                  <span className="font-mono text-neutral-600 text-right truncate">
+                    {dnsLeak.resolvers.map((r) => r.resolverIp).join(', ') ||
+                      (lang === 'zh' ? '未捕获' : 'No hits')}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between gap-4 px-4 py-2.5">
                 <span className="text-neutral-500 shrink-0">
                   {lang === 'zh' ? '浏览器指纹 / 自动化' : 'Browser Fingerprint / WebDriver'}

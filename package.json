@@ -9,9 +9,10 @@
     "dev": "bun run --parallel dev:server dev:web",
     "dev:server": "bun --filter @ip-lens/server dev",
     "dev:web": "bun --filter @ip-lens/web dev",
-    "build": "bun --filter @ip-lens/shared build && bun --filter @ip-lens/web build && bun --filter @ip-lens/server build",
+    "build": "bun --filter @ip-lens/shared build && bun --filter @ip-lens/web build && bun --filter @ip-lens/server build && bun --filter @ip-lens/worker build",
+    "build:cf": "bun run build && node apps/worker/scripts/build-cf-output.mjs",
     "start": "bun --filter @ip-lens/server start",
-    "typecheck": "bun --filter @ip-lens/shared typecheck && bun --filter @ip-lens/server typecheck && bun --filter @ip-lens/web typecheck",
+    "typecheck": "bun --filter @ip-lens/shared typecheck && bun --filter @ip-lens/server typecheck && bun --filter @ip-lens/web typecheck && bun --filter @ip-lens/worker typecheck",
     "test": "bun --filter @ip-lens/server test"
   },
   "devDependencies": {

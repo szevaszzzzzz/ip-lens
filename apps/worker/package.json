@@ -1,0 +1,13 @@
+{
+  "name": "@ip-lens/worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build src/index.ts --target=browser --format=esm --outfile=dist/worker.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ip-lens/shared": "workspace:*"
+  }
+}
