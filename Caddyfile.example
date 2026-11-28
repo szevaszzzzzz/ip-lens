@@ -1,0 +1,8 @@
+# 替换成你的域名，Caddy 会自动申请并续期 Let's Encrypt HTTPS 证书
+ip.yourdomain.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:3080 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

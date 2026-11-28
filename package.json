@@ -1,0 +1,20 @@
+{
+  "name": "ip-lens-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "bun run --parallel dev:server dev:web",
+    "dev:server": "bun --filter @ip-lens/server dev",
+    "dev:web": "bun --filter @ip-lens/web dev",
+    "build": "bun --filter @ip-lens/shared build && bun --filter @ip-lens/web build && bun --filter @ip-lens/server build",
+    "start": "bun --filter @ip-lens/server start",
+    "typecheck": "bun --filter @ip-lens/shared typecheck && bun --filter @ip-lens/server typecheck && bun --filter @ip-lens/web typecheck",
+    "test": "bun --filter @ip-lens/server test"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

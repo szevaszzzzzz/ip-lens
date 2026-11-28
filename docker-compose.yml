@@ -1,0 +1,14 @@
+services:
+  ip-lens:
+    build: .
+    container_name: ip-lens
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "3080:3080"
+      # 若需启用自建 UDP DNS 泄露检测，取消下面注释并配置域名 NS 指向本机
+      # - "53:5353/udp"
+    volumes:
+      - ./data:/app/data
+    mem_limit: 256m
