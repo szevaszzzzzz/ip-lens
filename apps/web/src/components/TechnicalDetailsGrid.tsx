@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { Check, ChevronDown, ChevronUp, Copy } from 'lucide-react';
 import {
   countryFlag,
   countryName,
-  evaluateAiStability,
+  type AiEnvironmentAssessment,
   type ProbeReport,
   type PublicConfig,
   type ServiceUnlockItem,
@@ -13,50 +13,33 @@ import type { RecentReportItem } from '../lib/api';
 import {
   formatGeoSourceName,
   formatServiceUnlockDetail,
-  getAiOverallHeadline,
-  getAiReasonLabel,
-  getAiStatusLabel,
   getIspCategoryLabel,
   getRiskLevelLabel,
   useI18n,
 } from '../lib/i18n';
-import type {
-  BrowserFingerprintResult,
-  ConsistencyCheckResult,
-  DnsLeakProbeResult,
-  RouteEchoResult,
-  WebRtcLeakResult,
-} from '../probes/browserProbes';
+import { AiAccessSummary, type AiClientProbe } from './AiAccessSummary';
+import { AiEnvironmentDetails } from './AiEnvironmentDetails';
+import { EnvironmentDetails, type EnvironmentDetailsProps } from './EnvironmentDetails';
 import { ServiceLogo } from './ServiceLogos';
 
 export function TechnicalDetailsGrid({
   report,
   cfg,
-  isSelfMode,
-  webrtc,
-  consistency,
-  routes,
-  dnsLeak,
-  fingerprint,
+  environment,
+  claudeExitDiffers,
+  aiEnvironment,
   clientUnlocks,
-  loadingClientUnlocks,
+  clientProbes,
   recentReports,
-  detailsRef,
-  agentRef,
 }: {
   report: ProbeReport;
   cfg?: PublicConfig;
-  isSelfMode?: boolean;
-  webrtc?: WebRtcLeakResult;
-  consistency?: ConsistencyCheckResult;
-  routes?: RouteEchoResult[];
-  dnsLeak?: DnsLeakProbeResult;
-  fingerprint?: BrowserFingerprintResult;
+  environment: EnvironmentDetailsProps;
+  claudeExitDiffers: boolean;
+  aiEnvironment?: { assessment?: AiEnvironmentAssessment; checking: boolean; onRescan: () => void };
   clientUnlocks?: ServiceUnlockItem[];
-  loadingClientUnlocks?: boolean;
+  clientProbes?: Partial<Record<string, AiClientProbe>>;
   recentReports: RecentReportItem[];
-  detailsRef: React.RefObject<HTMLDivElement | null>;
-  agentRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const { lang } = useI18n();
   const [showAllDnsbl, setShowAllDnsbl] = useState(false);
@@ -64,30 +47,21 @@ export function TechnicalDetailsGrid({
 
   const activeRisks = report.riskScores.filter((r) => r.status !== 'no_key');
   const activeIsps = report.ispMatrix.filter((r) => r.status !== 'no_key');
-  const hiddenKeys = [
-    ...new Set([
-      ...report.riskScores.filter((r) => r.status === 'no_key').map((r) => r.source),
-      ...report.ispMatrix.filter((r) => r.status === 'no_key').map((r) => r.source),
-    ]),
-  ];
-
-  const aiStability = useMemo(
-    () =>
-      evaluateAiStability({
-        basic: report.basic,
-        geoCompare: report.geoCompare,
-        riskScores: report.riskScores,
-        riskFlags: report.riskFlags,
-        riskFlagEvidence: report.riskFlagEvidence,
-        dnsbl: report.dnsbl,
-        ipKind: report.verdict.ipKind,
-        unlocks: report.unlocks,
-        clientUnlocks: isSelfMode ? clientUnlocks : undefined,
-        webrtcLeaked: isSelfMode ? Boolean(webrtc?.leaked) : false,
-      }),
-    [report, isSelfMode, clientUnlocks, webrtc?.leaked]
+  const geoResults = report.geoCompare.flatMap((row) =>
+    row.status === 'ok' && row.countryCode ? [row.countryCode] : []
   );
-
+  const geoCountries = [...new Set(geoResults)];
+  const geoSummary = geoResults.length < 2
+    ? (lang === 'zh' ? '定位来源不足' : 'Too few geo sources')
+    : geoCountries.length > 1
+      ? (lang === 'zh' ? '多源定位有差异' : 'Geo sources differ')
+      : (lang === 'zh' ? `${geoResults.length} 源定位一致` : `${geoResults.length} geo sources agree`);
+  const riskEvidence = [
+    ['tor', 'Tor'],
+    ['vpn', 'VPN'],
+    ['proxy', lang === 'zh' ? '代理' : 'Proxy'],
+    ['abuser', lang === 'zh' ? '滥用' : 'Abuse'],
+  ] as const;
   const unlocksToShow = report.unlocks.length > 0 ? report.unlocks : (clientUnlocks ?? []);
   const isLatencyOnly = report.unlocks.length === 0 && (clientUnlocks?.length ?? 0) > 0;
 
@@ -116,65 +90,9 @@ export function TechnicalDetailsGrid({
   );
 
   return (
-    <div ref={detailsRef} className="max-w-[1440px] mx-auto px-5 sm:px-8 py-12 space-y-12 bg-white">
-      {/* Top 4-Column Summary Strip */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-neutral-200 divide-y sm:divide-y-0 sm:divide-x divide-neutral-200">
-        {/* 01 / AI Stability (Claude · Gemini · Codex) */}
-        <div className="p-5 space-y-2.5">
-          <div className="flex items-center justify-between text-[10px] font-mono tracking-[0.08em] uppercase text-neutral-400">
-            <span>{lang === 'zh' ? '01 / AI 稳定度评估' : '01 / AI STABILITY'}</span>
-            <span
-              className={`inline-block w-2 h-2 rounded-full ${
-                aiStability.overall === 'blocked'
-                  ? 'bg-rose-500'
-                  : aiStability.overall === 'caution'
-                    ? 'bg-amber-500'
-                    : 'bg-emerald-500'
-              }`}
-            />
-          </div>
-          <div className="text-[13px] font-semibold text-neutral-900 leading-snug">
-            {getAiOverallHeadline(aiStability.overall, lang)}
-          </div>
-          <div className="space-y-1.5 pt-0.5">
-            {aiStability.services.map((svc) => {
-              const dotCls =
-                svc.status === 'blocked'
-                  ? 'bg-rose-500'
-                  : svc.status === 'caution'
-                    ? 'bg-amber-500'
-                    : 'bg-emerald-500';
-              const badgeCls =
-                svc.status === 'blocked'
-                  ? 'bg-rose-50 text-rose-700 border-rose-200'
-                  : svc.status === 'caution'
-                    ? 'bg-amber-50 text-amber-700 border-amber-200'
-                    : 'bg-emerald-50 text-emerald-700 border-emerald-200';
-              return (
-                <div
-                  key={svc.id}
-                  className="flex items-center justify-between gap-2 text-[11px] font-mono"
-                >
-                  <span className="inline-flex items-center gap-1.5 text-neutral-800 font-medium shrink-0">
-                    <span className={`w-1.5 h-1.5 rounded-full ${dotCls}`} />
-                    <span>{svc.name}</span>
-                  </span>
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[10px] text-neutral-500 truncate">
-                      {getAiReasonLabel(svc.reasonCode, lang)}
-                    </span>
-                    <span
-                      className={`px-1.5 py-0.5 text-[9.5px] leading-none rounded-[2px] border shrink-0 ${badgeCls}`}
-                    >
-                      {getAiStatusLabel(svc.status, lang)}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
+    <div className="max-w-[1440px] mx-auto px-5 sm:px-8 py-12 space-y-12 bg-white">
+      <div className="grid grid-cols-1 gap-px border border-neutral-200 bg-neutral-200 sm:grid-cols-2 lg:grid-cols-[minmax(17rem,1.2fr)_repeat(3,minmax(0,1fr))] [&>*]:bg-white">
+        <AiAccessSummary report={report} clientUnlocks={clientUnlocks} clientProbes={clientProbes} claudeExitDiffers={claudeExitDiffers} aiEnvironment={aiEnvironment?.assessment} />
         {/* 02 / Routing & Origin */}
         <div className="p-5 space-y-1.5">
           <div className="text-[10px] font-mono tracking-[0.08em] uppercase text-neutral-400">
@@ -197,39 +115,36 @@ export function TechnicalDetailsGrid({
                   ? '归属未知'
                   : 'ORIGIN UNKNOWN'}{' '}
             ·{' '}
-            {report.verdict.locationConsistent
-              ? lang === 'zh'
-                ? '多源定位一致'
-                : 'GEO CONSISTENT'
-              : lang === 'zh'
-                ? '存在定位漂移'
-                : 'GEO DRIFT'}
+            {geoSummary}
+            {geoCountries.length > 1 && ` · ${geoCountries.join(' / ')}`}
           </div>
         </div>
 
         {/* 03 / Privacy & Leaks */}
         <div className="p-5 space-y-1.5">
           <div className="text-[10px] font-mono tracking-[0.08em] uppercase text-neutral-400">
-            {lang === 'zh' ? '03 / 隐私与泄露体检' : '03 / PRIVACY & LEAKS'}
+            {lang === 'zh' ? '03 / 隐私与环境' : '03 / PRIVACY & ENVIRONMENT'}
           </div>
-          <div className="text-sm font-semibold text-neutral-900">
-            {webrtc?.leaked
+          <div className="break-words text-sm font-semibold text-neutral-900">
+            {environment.webrtcExitDiffers
               ? lang === 'zh'
-                ? '检测到 WebRTC IP 泄露'
-                : 'WebRTC IP Leak Detected'
+                ? 'WebRTC 出口不同'
+                : 'WebRTC exit differs'
               : report.requestMeta?.hasProxyHeaderLeak
                 ? lang === 'zh'
                   ? '检测到代理请求头暴露'
                   : 'Proxy Header Exposed'
-                : lang === 'zh'
-                  ? '未发现浏览器泄露'
-                  : 'No Browser Leak Detected'}
+                : environment.primaryRoute?.ip ?? (
+                    environment.liveRunId && !environment.primaryRoute
+                      ? (lang === 'zh' ? '检测中…' : 'Checking…')
+                      : (lang === 'zh' ? '未检测' : 'No observation')
+                  )}
           </div>
-          <div className="text-[11px] font-mono text-neutral-500">
-            {lang === 'zh'
-              ? `时区：${consistency?.timezoneMatch === false ? '不一致' : '正常'} · 自动化：${fingerprint?.webdriver ? '是' : '否'}`
-              : `TZ: ${consistency?.timezoneMatch === false ? 'MISMATCH' : 'OK'} · WEBDRIVER: ${fingerprint?.webdriver ? 'TRUE' : 'FALSE'}`}
-          </div>
+          {environment.liveRunId && (
+            <a href="#environment-details" className="text-[11px] font-mono text-blue-700 hover:underline">
+              {lang === 'zh' ? '查看出口和浏览器环境 ↓' : 'View exits and browser environment ↓'}
+            </a>
+          )}
         </div>
 
         {/* 04 / DNSBL Blacklists */}
@@ -252,7 +167,7 @@ export function TechnicalDetailsGrid({
               (lang === 'zh' ? '实时 UDP RBL 直连扫描' : 'Direct UDP RBL Check')}
           </div>
         </div>
-      </section>
+      </div>
 
       {/* Section A: Threat Scores, Active ISP Matrix & AI/Dev Services */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -270,6 +185,21 @@ export function TechnicalDetailsGrid({
                 : `${activeRisks.length} ACTIVE SOURCES`}
             </span>
           </div>
+
+          {riskEvidence.some(([key]) => report.riskFlagEvidence?.[key]?.positive.length) && (
+            <ul className="space-y-1 text-xs text-neutral-600">
+              {riskEvidence.map(([key, label]) => {
+                const evidence = report.riskFlagEvidence?.[key];
+                return evidence?.positive.length ? (
+                  <li key={key}>
+                    <span className="font-medium text-neutral-800">{label}</span>
+                    {' · '}{evidence.positive.length}/{evidence.total} {lang === 'zh' ? '源命中' : 'sources flagged'}
+                    {' · '}{evidence.positive.join(' / ')}
+                  </li>
+                ) : null;
+              })}
+            </ul>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 border border-neutral-200 divide-y sm:divide-y-0 sm:divide-x divide-neutral-200">
             {/* Active Risk Scores */}
@@ -413,64 +343,27 @@ export function TechnicalDetailsGrid({
               </div>
             )}
           </div>
-
-          {hiddenKeys.length > 0 && (
-            <p className="text-[11px] font-mono text-neutral-400">
-              {lang === 'zh' ? (
-                <>
-                  + 已隐藏 {hiddenKeys.length} 个未配置 Key 的可选数据源（{hiddenKeys.join('、')}
-                  ）。在 <span className="text-neutral-600">.env</span> 填入后自动热启用。
-                </>
-              ) : (
-                <>
-                  + {hiddenKeys.length} optional commercial providers hidden ({hiddenKeys.join(', ')}
-                  ). Add keys in <span className="text-neutral-600">.env</span> to hot-enable.
-                </>
-              )}
-            </p>
-          )}
         </div>
 
-        {/* Right 5 cols: AI & Dev Services + Privacy Audit */}
         <div className="lg:col-span-5 space-y-6">
-          <div className="space-y-3">
-            <div className="flex items-baseline justify-between border-b border-neutral-900 pb-2">
-              <h2 className="text-xs font-mono font-semibold tracking-[0.08em] uppercase text-neutral-900">
-                {lang === 'zh' ? 'AI 与常用服务解锁 / 连通性' : 'AI & DEVELOPER SERVICES'}
-              </h2>
-              <span className="text-[10px] font-mono text-neutral-400 uppercase">
-                {isLatencyOnly
-                  ? lang === 'zh'
-                    ? '本机延迟实测'
-                    : 'CLIENT LATENCY'
-                  : report.unlocks.length > 0
-                    ? lang === 'zh'
-                      ? '探针精准实测'
-                      : 'AGENT VERIFIED'
-                    : lang === 'zh'
-                      ? '需运行 VPS 探针'
-                      : 'VPS AGENT NEEDED'}
-              </span>
-            </div>
-
-            {loadingClientUnlocks && unlocksToShow.length === 0 ? (
-              <div className="text-xs font-mono text-neutral-400 py-3">
-                {lang === 'zh' ? '正在探测服务连通性...' : 'Probing endpoints...'}
-              </div>
-            ) : unlocksToShow.length === 0 ? (
-              <div className="border border-dashed border-neutral-300 p-4 text-xs text-neutral-500">
-                {lang === 'zh'
-                  ? '指定 IP 查询不含目标节点解锁实测；在目标 VPS 运行下方一行探针即可获取 9 大平台精准解锁地区。'
-                  : 'Remote IP lookup cannot test target-side unlocks directly. Run the one-line VPS agent below on the target host for verified unlock regions.'}
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          {aiEnvironment && <AiEnvironmentDetails {...aiEnvironment} />}
+          <EnvironmentDetails {...environment} />
+          {unlocksToShow.length > 0 && (
+            <details className="group border-y border-neutral-200">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-3 text-xs font-medium text-neutral-800 [&::-webkit-details-marker]:hidden">
+                <span>{lang === 'zh' ? '服务连通性详情' : 'Service connectivity details'}</span>
+                <span className="flex items-center gap-2 text-neutral-500">
+                  {isLatencyOnly ? (lang === 'zh' ? '本机' : 'Browser') : (lang === 'zh' ? '探针' : 'Probe')}
+                  <ChevronDown aria-hidden="true" className="size-3.5 group-open:rotate-180" />
+                </span>
+              </summary>
+              <div className="grid grid-cols-2 gap-2 pb-3 sm:grid-cols-3">
                 {unlocksToShow.map((item) => {
                   const blocked = item.status === 'blocked' || item.status === 'unreachable';
                   return (
                     <div
                       key={item.id}
-                      className={`border rounded-[2px] px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+                      className={`flex min-w-0 flex-col gap-1 rounded-[2px] border px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between ${
                         blocked
                           ? 'bg-rose-50/60 border-rose-200 text-rose-700'
                           : 'bg-white border-neutral-200 text-neutral-800'
@@ -480,93 +373,20 @@ export function TechnicalDetailsGrid({
                         <ServiceLogo id={item.id} blocked={blocked} />
                         <span className="font-medium truncate">{item.name}</span>
                       </span>
-                      <span className="font-mono text-[10px] shrink-0 text-neutral-500">
+                      <span className="min-w-0 break-words font-mono text-[10px] text-neutral-500 sm:max-w-[60%] sm:text-right">
                         {formatServiceUnlockDetail(item, lang)}
                       </span>
                     </div>
                   );
                 })}
               </div>
-            )}
-          </div>
-
-          <div className="space-y-3">
-            <div className="flex items-baseline justify-between border-b border-neutral-900 pb-2">
-              <h2 className="text-xs font-mono font-semibold tracking-[0.08em] uppercase text-neutral-900">
-                {lang === 'zh' ? '浏览器隐私与泄露体检' : 'BROWSER PRIVACY & LEAK AUDIT'}
-              </h2>
-            </div>
-            <div className="border border-neutral-200 divide-y divide-neutral-100 text-xs">
-              <div className="flex justify-between gap-4 px-4 py-2.5">
-                <span className="text-neutral-500 shrink-0">
-                  {lang === 'zh' ? 'WebRTC 公网候选' : 'WebRTC Public Candidate'}
-                </span>
-                <span
-                  className={`font-mono text-right truncate ${
-                    webrtc?.leaked ? 'text-rose-600 font-semibold' : 'text-neutral-900'
-                  }`}
-                >
-                  {webrtc?.publicIps.length
-                    ? webrtc.publicIps.join(', ')
-                    : lang === 'zh'
-                      ? '无（安全）'
-                      : 'None (Safe)'}
-                </span>
-              </div>
-              <div className="flex justify-between gap-4 px-4 py-2.5">
-                <span className="text-neutral-500 shrink-0">
-                  {lang === 'zh' ? '系统时区 / 语言' : 'System Timezone / Lang'}
-                </span>
-                <span className="font-mono text-neutral-900 text-right truncate">
-                  {consistency?.browserTimezone ?? '-'} · {consistency?.browserLang ?? '-'}
-                </span>
-              </div>
-              {dnsLeak?.enabled && (
-                <div className="flex justify-between gap-4 px-4 py-2.5">
-                  <span className="text-neutral-500 shrink-0">
-                    {lang === 'zh' ? '自建 UDP:53 DNS 泄露' : 'Self-Hosted UDP:53 DNS Leak'}
-                  </span>
-                  <span className="font-mono text-neutral-600 text-right truncate">
-                    {dnsLeak.resolvers.map((r) => r.resolverIp).join(', ') ||
-                      (lang === 'zh' ? '未捕获' : 'No hits')}
-                  </span>
-                </div>
-              )}
-              <div className="flex justify-between gap-4 px-4 py-2.5">
-                <span className="text-neutral-500 shrink-0">
-                  {lang === 'zh' ? '浏览器指纹 / 自动化' : 'Browser Fingerprint / WebDriver'}
-                </span>
-                <span className="font-mono text-neutral-700 text-right">
-                  {fingerprint?.compositeHash ?? '-'} ·{' '}
-                  {fingerprint?.webdriver
-                    ? lang === 'zh'
-                      ? '自动化'
-                      : 'BOT'
-                    : lang === 'zh'
-                      ? '正常'
-                      : 'HUMAN'}
-                </span>
-              </div>
-              {routes && routes.filter((r) => r.status === 'ok').length > 0 && (
-                <div className="flex justify-between gap-4 px-4 py-2.5">
-                  <span className="text-neutral-500 shrink-0">
-                    {lang === 'zh' ? '出口回显检测' : 'Echo Exit Check'}
-                  </span>
-                  <span className="font-mono text-neutral-700 text-right truncate">
-                    {routes
-                      .filter((r) => r.status === 'ok')
-                      .map((r) => `${r.ip} (${r.latencyMs}ms)`)
-                      .join(' · ')}
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
+            </details>
+          )}
         </div>
       </section>
 
       {/* Section B: Multi-Source Geo Drift Table + VPS One-Line Probe */}
-      <section ref={agentRef} className="grid grid-cols-1 lg:grid-cols-12 gap-8 pt-2">
+      <section className="grid scroll-mt-16 grid-cols-1 lg:grid-cols-12 gap-8 pt-2">
         <div className="lg:col-span-6 space-y-3">
           <div className="flex items-baseline justify-between border-b border-neutral-900 pb-2">
             <h2 className="text-xs font-mono font-semibold tracking-[0.08em] uppercase text-neutral-900">
@@ -627,19 +447,14 @@ export function TechnicalDetailsGrid({
         <div className="lg:col-span-6 space-y-3">
           <div className="flex items-baseline justify-between border-b border-neutral-900 pb-2">
             <h2 className="text-xs font-mono font-semibold tracking-[0.08em] uppercase text-neutral-900">
-              {lang === 'zh' ? 'VPS 主动解锁探针与报告归档' : 'VPS ACTIVE UNLOCK AGENT & ARCHIVE'}
+              {lang === 'zh' ? 'VPS 探针与报告归档' : 'VPS PROBE & REPORTS'}
             </h2>
             <span className="text-[10px] font-mono text-neutral-400">
-              {lang === 'zh' ? '25 端口 + 9 大平台' : 'PORT 25 + 9 SERVICES'}
+              {lang === 'zh' ? '25 端口与服务连通性' : 'PORT 25 AND SERVICE ACCESS'}
             </span>
           </div>
 
           <div className="border border-neutral-200 p-4 space-y-3 bg-neutral-50/50">
-            <p className="text-xs text-neutral-600 leading-relaxed">
-              {lang === 'zh'
-                ? '在目标 VPS 终端运行下方脚本，实测 ChatGPT / Claude / Gemini / Netflix / YouTube 精准解锁与 25 端口连通性，自动生成永久分享链接：'
-                : 'Run the command below on your target VPS to probe real unlock regions for ChatGPT / Claude / Gemini / Netflix / YouTube plus SMTP port 25, and archive a permanent share link:'}
-            </p>
             <div className="flex items-center gap-2 bg-white border border-neutral-300 rounded-[2px] px-3 py-2">
               <code className="flex-1 text-xs font-mono text-neutral-900 overflow-x-auto whitespace-nowrap">
                 {agentCmd}

@@ -121,10 +121,7 @@ export function buildDemoReport(profile: DemoProfileKey): ProbeReport {
       aiStability: evaluateAiStability({
         basic,
         geoCompare,
-        riskScores: [...riskScores],
         riskFlags,
-        dnsbl,
-        ipKind: verdict.ipKind,
         unlocks,
       }),
       unlocks,
@@ -245,10 +242,7 @@ export function buildDemoReport(profile: DemoProfileKey): ProbeReport {
       aiStability: evaluateAiStability({
         basic,
         geoCompare,
-        riskScores: [...riskScores],
         riskFlags,
-        dnsbl,
-        ipKind: verdict.ipKind,
         unlocks,
       }),
       unlocks,
@@ -371,10 +365,7 @@ export function buildDemoReport(profile: DemoProfileKey): ProbeReport {
     aiStability: evaluateAiStability({
       basic,
       geoCompare,
-      riskScores: [...riskScores],
       riskFlags,
-      dnsbl,
-      ipKind: verdict.ipKind,
       unlocks,
     }),
     unlocks,

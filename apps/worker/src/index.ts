@@ -1,7 +1,10 @@
-import type { AgentSubmitPayload, ProbeReport, PublicConfig } from '@ip-lens/shared';
+import { ASN_TRAFFIC_CACHE_SECONDS, normalizeTrafficAsn, type AgentSubmitPayload, type ProbeReport, type PublicConfig } from '@ip-lens/shared';
 import { generateAgentScript } from '../../server/src/probes/agent-script.ts';
+import { fetchAsnTraffic } from '../../server/src/probes/asn-traffic.ts';
 import { buildDemoReport, type DemoProfileKey } from '../../server/src/probes/demo.ts';
-import { runWorkerIpProbe } from './probe.ts';
+import { getTurnstileConfig, hasTurnstileToken, verifyTurnstile } from '../../server/src/utils/turnstile.ts';
+import { getCloudflareEdgeInfo, readSmallJson } from './environment.ts';
+import { cachedLayer, runWorkerIpProbe } from './probe.ts';
 import type { D1Database, WorkerEnv, WorkerExecutionContext } from './types.ts';
 import {
   extractRequestMeta,
@@ -17,12 +20,13 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Headers': 'Content-Type',
 };
 
-function jsonResponse(data: unknown, status = 200): Response {
+function jsonResponse(data: unknown, status = 200, headers?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       ...CORS_HEADERS,
+      ...headers,
     },
   });
 }
@@ -127,8 +131,20 @@ async function handleApi(
         cf: env.ECHO_CF_URL || null,
       },
       configuredProviders: listConfiguredProviders(env),
+      turnstileSiteKey: getTurnstileConfig(env.TURNSTILE_SITE_KEY, env.TURNSTILE_SECRET, env.TURNSTILE_HOSTNAMES)?.siteKey,
     };
     return jsonResponse(cfg);
+  }
+
+  if (pathname === '/api/asn-traffic' && request.method === 'GET') {
+    const asn = normalizeTrafficAsn(url.searchParams.get('asn') ?? '');
+    if (!asn) return jsonResponse({ status: 'unavailable' }, 400);
+    const token = env.CLOUDFLARE_RADAR_API_TOKEN?.trim();
+    if (!token) return jsonResponse({ status: 'unconfigured' });
+    const { value } = await cachedLayer(`radar/asn-traffic/v1/${asn}`,
+      (result) => result.status === 'ok' ? ASN_TRAFFIC_CACHE_SECONDS : 60,
+      false, ctx, () => fetchAsnTraffic(asn, token));
+    return jsonResponse(value);
   }
 
   // 3. Fast Echo
@@ -139,8 +155,18 @@ async function handleApi(
       version: getIpVersion(meta.clientIp),
       isPrivate: isPrivateOrReservedIp(meta.clientIp),
       requestMeta: meta,
+      cloudflare: getCloudflareEdgeInfo(request),
       timestamp: new Date().toISOString(),
-    });
+    }, 200, { 'Cache-Control': 'no-store' });
+  }
+
+  if (pathname === '/api/environment/turnstile' && request.method === 'POST') {
+    const headers = { 'Cache-Control': 'no-store' };
+    const body = await readSmallJson(request);
+    if (!hasTurnstileToken(body)) return jsonResponse({ status: 'failed' }, 400, headers);
+    const config = getTurnstileConfig(env.TURNSTILE_SITE_KEY, env.TURNSTILE_SECRET, env.TURNSTILE_HOSTNAMES);
+    const result = await verifyTurnstile(body.token, config);
+    return jsonResponse(result, result.status === 'unavailable' ? 503 : 200, headers);
   }
 
   // 4. Demo Profiles

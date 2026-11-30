@@ -32,6 +32,10 @@ export interface WorkerEnv {
   ECHO_IPV6_URL?: string;
   ECHO_CN_URL?: string;
   ECHO_CF_URL?: string;
+  CLOUDFLARE_RADAR_API_TOKEN?: string;
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET?: string;
+  TURNSTILE_HOSTNAMES?: string;
   ABUSEIPDB_API_KEY?: string;
   IPINFO_TOKEN?: string;
   IP2LOCATION_API_KEY?: string;

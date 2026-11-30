@@ -1,10 +1,15 @@
-import type { ServiceUnlockItem } from '@ip-lens/shared';
-import { fetchText } from '../utils/http.ts';
+import {
+  AI_SERVICE_PAGES,
+  CHATGPT_REGION_TRACE_URL,
+  parseAiTraceRegion,
+  parseGeminiPageRegion,
+  type ServiceUnlockItem,
+} from '@ip-lens/shared';
+import { fetchText, type TimedTextResult } from '../utils/http.ts';
 
-async function checkChatGpt(): Promise<ServiceUnlockItem> {
-  const trace = await fetchText('https://chatgpt.com/cdn-cgi/trace', { timeoutMs: 4500 });
-  const loc = trace.text.match(/loc=([A-Z]{2})/)?.[1] ?? null;
-  const page = await fetchText('https://ios.chat.openai.com/', { timeoutMs: 4500 });
+async function checkChatGpt(traceRequest: Promise<TimedTextResult>): Promise<ServiceUnlockItem> {
+  const [trace, page] = await Promise.all([traceRequest, fetchText('https://ios.chat.openai.com/')]);
+  const loc = trace.ok ? parseAiTraceRegion(trace.text) : null;
   const blocked =
     !trace.ok ||
     page.status === 403 ||
@@ -22,36 +27,23 @@ async function checkChatGpt(): Promise<ServiceUnlockItem> {
   };
 }
 
-async function checkClaude(): Promise<ServiceUnlockItem> {
-  const res = await fetchText('https://claude.ai/login', { timeoutMs: 4500, redirect: 'follow' });
-  const blocked =
-    !res.ok ||
-    res.status === 403 ||
-    res.url.includes('unavailable') ||
-    res.text.includes('App unavailable');
+async function checkAiPage(
+  { id, name, url }: (typeof AI_SERVICE_PAGES)[number],
+  traceRequest?: Promise<TimedTextResult>
+): Promise<ServiceUnlockItem> {
+  const timeoutMs = id === 'gemini' ? 15_000 : undefined;
+  const [res, trace] = await Promise.all([fetchText(url, { timeoutMs }), traceRequest]);
+  const status = res.ok ? 'reachable' : res.status === 0 ? 'unreachable' : 'unknown';
+  const region = id === 'gemini'
+    ? res.ok ? parseGeminiPageRegion(res.text) : null
+    : trace?.ok ? parseAiTraceRegion(trace.text) : null;
   return {
-    id: 'claude',
-    name: 'Claude',
+    id,
+    name,
     category: 'ai',
-    status: blocked ? 'blocked' : 'unlocked',
-    region: null,
-    detail: blocked ? '屏蔽 / 地区不可用' : '解锁',
-    latencyMs: res.latencyMs,
-    mode: 'server',
-  };
-}
-
-async function checkGemini(): Promise<ServiceUnlockItem> {
-  const res = await fetchText('https://gemini.google.com/', { timeoutMs: 4500 });
-  const ok = res.ok && res.text.includes('45631641,null,true');
-  const blocked = !res.ok || !ok;
-  return {
-    id: 'gemini',
-    name: 'Gemini',
-    category: 'ai',
-    status: blocked ? 'blocked' : 'unlocked',
-    region: null,
-    detail: blocked ? '地区不支持' : '解锁',
+    status,
+    region,
+    detail: res.ok ? '网页可达' : res.status === 0 ? '不可达 / 超时' : `HTTP ${res.status}`,
     latencyMs: res.latencyMs,
     mode: 'server',
   };
@@ -179,11 +171,15 @@ async function checkYouTube(): Promise<ServiceUnlockItem> {
 }
 
 export async function runServerUnlockProbes(): Promise<ServiceUnlockItem[]> {
+  const chatGptTrace = fetchText(CHATGPT_REGION_TRACE_URL);
   return Promise.all([
-    checkChatGpt(),
-    checkClaude(),
+    checkChatGpt(chatGptTrace),
+    ...AI_SERVICE_PAGES.map((service) => {
+      const url = service.regionUrl;
+      const trace = url === CHATGPT_REGION_TRACE_URL ? chatGptTrace : url ? fetchText(url) : undefined;
+      return checkAiPage(service, trace);
+    }),
     checkDisneyPlus(),
-    checkGemini(),
     checkNetflix(),
     checkPrimeVideo(),
     checkReddit(),

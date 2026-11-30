@@ -1,3 +1,4 @@
+import { AI_SERVICE_PAGES, getAiDetectedRegion, getAiRegionAvailability } from './ai-services.ts';
 import type {
   AiReasonCode,
   AiServiceId,
@@ -376,7 +377,7 @@ export function buildDeveloperVerdict(input: {
     headline = '纯净机房 IP · 适合开发、部署与常规 API 调用';
   } else if (ipKind === 'residential' || ipKind === 'mobile') {
     status = 'clean';
-    headline = '优质干净家宽 · 适合高风控 AI 与敏感账号环境';
+    headline = '纯净家宽或移动网络 · 无代理与滥用记录';
   }
 
   return {
@@ -391,118 +392,59 @@ export function buildDeveloperVerdict(input: {
   };
 }
 
-// Regions officially unsupported or geo-blocked for each AI developer platform
-const CLAUDE_BLOCKED_REGIONS = new Set([
-  'CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'CU', 'SY', 'AF', 'VE',
-]);
-const GEMINI_BLOCKED_REGIONS = new Set([
-  'CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'CU', 'SY',
-]);
-const CODEX_BLOCKED_REGIONS = new Set([
-  'CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'CU', 'SY', 'AF', 'VE',
-]);
-
 export function evaluateAiStability(input: {
-  basic: BasicInfo;
+  basic: Pick<BasicInfo, 'usageCountryCode'>;
   geoCompare: GeoCompareItem[];
-  riskScores: RiskSourceRow[];
-  riskFlags: RiskFlags;
-  riskFlagEvidence?: RiskFlagEvidence;
-  dnsbl: DnsblSummary;
-  ipKind: DeveloperVerdict['ipKind'];
+  riskFlags: Pick<RiskFlags, 'vpn' | 'proxy'>;
   unlocks?: ServiceUnlockItem[];
   clientUnlocks?: ServiceUnlockItem[];
-  webrtcLeaked?: boolean;
-}): AiStabilitySummary {
-  const usageCC = input.basic.usageCountryCode?.toUpperCase() ?? null;
-  const okGeoCountries = input.geoCompare
-    .filter((g) => g.status === 'ok' && g.countryCode)
-    .map((g) => g.countryCode!.toUpperCase());
-  const uniqueGeoCountries = [...new Set(okGeoCountries)];
-  const locationConsistent = uniqueGeoCountries.length <= 1;
+}, pages: readonly Pick<AiServiceStability, 'id' | 'name'>[] = AI_SERVICE_PAGES): AiStabilitySummary {
+  const geoCountries = new Set([
+    input.basic.usageCountryCode,
+    ...input.geoCompare.filter((source) => source.status === 'ok').map((source) => source.countryCode),
+  ]);
 
-  const isTor = Boolean(input.riskFlags.tor);
-  const isProxyVpn = Boolean(input.riskFlags.vpn || input.riskFlags.proxy);
-  const hasHighRiskScore = input.riskScores.some(
-    (r) => r.status === 'ok' && r.score !== null && r.score >= 50
-  );
-  const hasAbuse = Boolean(input.riskFlags.abuser) || input.dnsbl.listedCount > 0 || hasHighRiskScore;
-  const hasSingleSourceAlert = Boolean(
-    isSingleSourceAlert('vpn', input.riskFlags, input.riskFlagEvidence) ||
-      isSingleSourceAlert('proxy', input.riskFlags, input.riskFlagEvidence) ||
-      isSingleSourceAlert('abuser', input.riskFlags, input.riskFlagEvidence)
-  );
-  const isDatacenter = input.ipKind === 'datacenter' || Boolean(input.riskFlags.datacenter);
-  const isResidentialOrMobile = input.ipKind === 'residential' || input.ipKind === 'mobile';
+  const assessOne = (id: AiServiceId, name: AiServiceStability['name']): AiServiceStability => {
+    const activeProbe = input.unlocks?.find((item) => item.id === id && item.mode !== 'client_latency');
+    const clientProbe = input.clientUnlocks?.find((item) => item.id === id);
+    const detectedRegion = getAiDetectedRegion(id, clientProbe?.region, activeProbe?.region);
+    const knownAvailability = new Set(
+      (detectedRegion ? [detectedRegion] : [...geoCountries])
+        .map((country) => getAiRegionAvailability(id, country?.trim().toUpperCase() ?? ''))
+        .filter((result) => result !== 'unknown')
+    );
+    const region = knownAvailability.values().next().value;
 
-  const findUnlock = (ids: string[], list?: ServiceUnlockItem[]) =>
-    list?.find((item) => ids.includes(item.id));
-
-  const assessOne = (
-    id: AiServiceId,
-    name: 'Claude' | 'Gemini' | 'Codex',
-    blockedRegions: Set<string>,
-    unlockIds: string[]
-  ): AiServiceStability => {
-    const activeProbe = findUnlock(unlockIds, input.unlocks);
-    const clientProbe = findUnlock(unlockIds, input.clientUnlocks);
-    const driftedToBlocked = uniqueGeoCountries.some((cc) => blockedRegions.has(cc));
-
-    let status: AiStabilityStatus = 'stable';
-    let reasonCode: AiReasonCode = isResidentialOrMobile ? 'clean_residential' : 'clean_network';
-
-    if (usageCC && blockedRegions.has(usageCC)) {
+    let status: AiStabilityStatus = 'caution';
+    let reasonCode: AiReasonCode;
+    if (knownAvailability.size > 1) {
+      reasonCode = 'geo_drift_restricted';
+    } else if (region === 'unsupported') {
       status = 'blocked';
       reasonCode = 'unsupported_region';
-    } else if (activeProbe && activeProbe.mode !== 'client_latency' && activeProbe.status === 'blocked') {
-      status = 'blocked';
-      reasonCode = 'probe_blocked';
-    } else if (isTor) {
-      status = 'blocked';
-      reasonCode = 'tor_exit';
-    } else if (isProxyVpn) {
-      status = 'blocked';
-      reasonCode = 'proxy_vpn';
-    } else if (hasAbuse) {
-      status = 'blocked';
-      reasonCode = 'abuse_or_dnsbl';
-    } else if (driftedToBlocked) {
-      status = 'caution';
-      reasonCode = 'geo_drift_restricted';
-    } else if (clientProbe && clientProbe.status === 'unreachable') {
-      status = 'caution';
+    } else if (region === 'workspace_only' || region === 'region_exceptions') {
+      reasonCode = region;
+    } else if (activeProbe?.status === 'unreachable' || clientProbe?.status === 'unreachable') {
       reasonCode = 'unreachable';
-    } else if (hasSingleSourceAlert) {
-      status = 'caution';
-      reasonCode = 'single_source_alert';
-    } else if (!locationConsistent) {
-      status = 'caution';
-      reasonCode = 'geo_drift';
-    } else if (input.webrtcLeaked) {
-      status = 'caution';
-      reasonCode = 'webrtc_leak';
-    } else if (isDatacenter) {
-      if (id === 'claude') {
-        status = 'caution';
-        reasonCode = 'datacenter_strict';
-      } else if (id === 'codex') {
-        status = 'caution';
-        reasonCode = 'datacenter_moderate';
-      } else {
-        // Gemini tolerates clean non-abused cloud/datacenter IPs in supported regions
-        status = 'stable';
-        reasonCode = 'clean_datacenter';
-      }
+    } else if (activeProbe?.status === 'blocked' || activeProbe?.status === 'unknown') {
+      // Older probes also used "blocked" for timeouts or when a page did not match.
+      reasonCode = 'probe_inconclusive';
+    } else if (!region) {
+      reasonCode = 'unknown_region';
+    } else if (
+      (id === 'claude' && input.riskFlags.vpn) ||
+      (id === 'codex' && (input.riskFlags.vpn || input.riskFlags.proxy))
+    ) {
+      reasonCode = 'proxy_vpn';
+    } else {
+      status = 'stable';
+      reasonCode = 'supported_region';
     }
 
     return { id, name, status, reasonCode };
   };
 
-  const services: AiServiceStability[] = [
-    assessOne('claude', 'Claude', CLAUDE_BLOCKED_REGIONS, ['claude']),
-    assessOne('gemini', 'Gemini', GEMINI_BLOCKED_REGIONS, ['gemini']),
-    assessOne('codex', 'Codex', CODEX_BLOCKED_REGIONS, ['codex', 'chatgpt']),
-  ];
+  const services = pages.map(({ id, name }) => assessOne(id, name));
 
   let overall: AiStabilityStatus = 'caution';
   if (services.every((s) => s.status === 'stable')) {

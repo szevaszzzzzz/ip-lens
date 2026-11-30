@@ -195,11 +195,7 @@ export async function runFullIpProbe(
   const aiStability = evaluateAiStability({
     basic,
     geoCompare,
-    riskScores: providers.riskScores,
     riskFlags: providers.riskFlags,
-    riskFlagEvidence: providers.riskFlagEvidence,
-    dnsbl,
-    ipKind: verdict.ipKind,
     unlocks: options.unlocks,
   });
 

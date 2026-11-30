@@ -50,7 +50,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     document.title =
       lang === 'zh'
-        ? 'ip-lens. · 全维 IP 质量与 AI 稳定度检测'
+        ? 'ip-lens. · IP 质量与 AI 访问风险检测'
         : 'ip-lens. · Know everything about any IP';
   }, [lang]);
 
@@ -87,40 +87,45 @@ export function getIpKindLabel(kind: DeveloperVerdict['ipKind'], lang: UiLang): 
 
 export function getAiStatusLabel(status: AiStabilityStatus, lang: UiLang): string {
   if (lang === 'en') {
-    if (status === 'stable') return 'STABLE';
-    if (status === 'caution') return 'CAUTION';
-    return 'BLOCKED';
+    if (status === 'stable') return 'NO FLAGS';
+    if (status === 'caution') return 'CHECK';
+    return 'RESTRICTED';
   }
-  if (status === 'stable') return '稳定';
-  if (status === 'caution') return '慎用';
-  return '不可用';
+  if (status === 'stable') return '未见异常';
+  if (status === 'caution') return '需核实';
+  return '地区受限';
 }
 
 export function getAiOverallHeadline(overall: AiStabilityStatus, lang: UiLang): string {
   if (lang === 'en') {
-    if (overall === 'stable') return 'Stable for Claude, Gemini & Codex';
-    if (overall === 'blocked') return 'Not recommended for AI services';
-    return 'Partial AI support · Check limits';
+    if (overall === 'stable') return 'No access risk flags found';
+    if (overall === 'blocked') return 'Region restricted for all three services';
+    return 'Check the flags for each service';
   }
-  if (overall === 'stable') return 'Claude / Gemini / Codex 均可稳定使用';
-  if (overall === 'blocked') return '不建议用于 Claude / Gemini / Codex';
-  return '部分可用 · 留意风控与环境限制';
+  if (overall === 'stable') return '未发现明显访问风险';
+  if (overall === 'blocked') return '三项服务均有地区限制';
+  return '部分服务需核实访问条件';
 }
 
 export function getAiReasonLabel(code: AiReasonCode, lang: UiLang): string {
   const map: Record<AiReasonCode, { zh: string; en: string }> = {
-    unsupported_region: { zh: '地区不支持', en: 'Region blocked' },
+    unsupported_region: { zh: '地区未获支持', en: 'Region not supported' },
+    supported_region: { zh: '地区受支持', en: 'Supported region' },
+    unknown_region: { zh: '出口地区未知', en: 'Unknown region' },
+    workspace_only: { zh: '仅限 Workspace', en: 'Workspace only' },
+    region_exceptions: { zh: '部分地区受限', en: 'Regional exceptions' },
+    probe_inconclusive: { zh: '网页探测未确认', en: 'Inconclusive probe' },
     probe_blocked: { zh: '实测已屏蔽', en: 'Probe blocked' },
     tor_exit: { zh: 'Tor 出口拦截', en: 'Tor exit' },
     proxy_vpn: { zh: '代理 / VPN 标记', en: 'Proxy / VPN' },
     abuse_or_dnsbl: { zh: '滥用或黑名单', en: 'Abuse / DNSBL' },
-    geo_drift_restricted: { zh: '存在送中漂移', en: 'Restricted drift' },
+    geo_drift_restricted: { zh: '定位结果跨支持区', en: 'Conflicting region support' },
     geo_drift: { zh: '多源定位漂移', en: 'Geo drift' },
     single_source_alert: { zh: '单源风控预警', en: 'Single alert' },
-    datacenter_strict: { zh: '机房易封号', en: 'DC · ban risk' },
-    datacenter_moderate: { zh: '机房易弹验证', en: 'DC · challenge' },
+    datacenter_strict: { zh: '机房 IP', en: 'Datacenter IP' },
+    datacenter_moderate: { zh: '机房 IP', en: 'Datacenter IP' },
     webrtc_leak: { zh: 'WebRTC 泄露', en: 'WebRTC leak' },
-    unreachable: { zh: '本机访问超时', en: 'Unreachable' },
+    unreachable: { zh: '网页探测不可达', en: 'Page unreachable' },
     clean_residential: { zh: '干净家宽', en: 'Clean ISP' },
     clean_datacenter: { zh: '纯净机房可用', en: 'Clean DC' },
     clean_network: { zh: '纯净网络', en: 'Clean IP' },
@@ -134,12 +139,11 @@ export function formatGeoSourceName(source: string, lang: UiLang): string {
 }
 
 export function formatServiceUnlockDetail(item: ServiceUnlockItem, lang: UiLang): string {
+  if (item.status === 'reachable') {
+    const suffix = item.latencyMs === null ? '' : ` · ${item.latencyMs}ms`;
+    return lang === 'en' ? `Reachable${suffix}` : `连通${suffix}`;
+  }
   if (item.mode === 'client_latency') {
-    if (item.status === 'reachable') {
-      return lang === 'en'
-        ? `OK · ${item.latencyMs ?? 0}ms`
-        : `连通 · ${item.latencyMs ?? 0}ms`;
-    }
     return lang === 'en' ? 'Timeout' : '不可达 / 超时';
   }
   if (item.status === 'unlocked') {
@@ -164,8 +168,8 @@ export function localizeStreamError(
 ): string {
   if (err.code === 'private_ip') {
     return lang === 'en'
-      ? `Private / reserved IP detected${err.ip ? ` (${err.ip})` : ''}. Enter a public IP above or preview a demo profile.`
-      : `检测到内网 / 保留地址${err.ip ? ` (${err.ip})` : ''}，请在顶部搜索框输入公网 IP 或切换演示模式。`;
+      ? `Private / reserved IP detected${err.ip ? ` (${err.ip})` : ''}. Enter a public IP to continue.`
+      : `检测到内网 / 保留地址${err.ip ? ` (${err.ip})` : ''}，请输入公网 IP。`;
   }
   if (err.code === 'invalid_ip') {
     return lang === 'en' ? 'Invalid IPv4 or IPv6 address.' : '无效的 IPv4 或 IPv6 地址。';

@@ -10,7 +10,7 @@
 - **服务解锁（双模式）**：
   - 网页端实时探测 9 大 AI/流媒体节点连通性与延迟；
   - **VPS 一键探针（`curl -sL <你的域名>/agent.sh | bash`）** 实测 ChatGPT、Claude、DisneyPlus、Gemini、Netflix、PrimeVideo、Reddit、TikTok、YouTube 精准解锁地区及 TCP 25 邮局连通性，并上报至 SQLite 生成永久分享短链 `/r/:id`。
-- **隐私泄露与指纹**：浏览器端 WebRTC STUN 泄露、时区/语言一致性体检、Canvas/WebGL/Audio/硬件指纹、双栈/多路分流出口对比，以及可选的**同进程 UDP:53 权威 DNS 泄露检测**。
+- **本机环境**：同页展示 HTTP、WebRTC 和 Claude 两个域名的公网出口、DNS 解析器、时区与语言、浏览器指纹及 Cloudflare 边缘数据。
 
 ## 本地开发
 
@@ -34,6 +34,14 @@ bun run build
 # 启动单体服务（Fastify 同时托管 API 与前端 dist/）
 bun run start
 ```
+
+### 可选 Cloudflare 检测
+
+「人机流量比」按目标 ASN 查询 Cloudflare Radar 近 7 天观测到的 HTML 网页请求分布。创建带 `Account > Radar > Read` 权限的 API Token，将其注入服务端的 `CLOUDFLARE_RADAR_API_TOKEN`。Workers 使用 Secret 绑定。缺少 Token 或数据时，页面仍可打开 Radar 对应的 ASN 页面。
+
+Workers 直接读取 Cloudflare 边缘数据。Fastify 经 Cloudflare 代理时读取站点自身的 Trace。自动化风险仅在 Workers 收到 Bot Score 时显示。
+
+启用 Turnstile 时，配置托管小组件并将 `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET` 和 `TURNSTILE_HOSTNAMES` 注入运行环境。主机名以逗号分隔。Workers 的 `TURNSTILE_SECRET` 使用 Secret 绑定。验证结果仅用于本机报告。
 
 ## Docker 一键自建部署
 

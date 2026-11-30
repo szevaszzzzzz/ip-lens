@@ -1,10 +1,12 @@
+import { AI_SERVICE_PAGES, CHATGPT_REGION_TRACE_URL, GEMINI_REGION_PATTERN } from '@ip-lens/shared';
+
 export function generateAgentScript(baseUrl: string): string {
   const safeBase = baseUrl.replace(/\/+$/, '');
   return `#!/usr/bin/env bash
 set -euo pipefail
 
 # ==============================================================================
-# IP-Lens VPS 轻量化一键探针 (流媒体 / AI 精准解锁 + TCP 25 邮局连通性)
+# IP-Lens VPS 一键探针（AI 网页、流媒体和 TCP 25 端口）
 # 上报目标: ${safeBase}
 # 用法: curl -sL "${safeBase}/agent.sh" | bash
 # 自定义标签: LABEL="My-VPS-CA" curl -sL "${safeBase}/agent.sh" | bash
@@ -37,11 +39,13 @@ add_unlock() {
   printf "   [%-11s] %s\\n" "\$name" "\$detail"
 }
 
-echo "🔍 正在探测 AI 与流媒体解锁状态..."
+echo "🔍 正在探测 AI 与流媒体服务..."
 
 # 1. ChatGPT
-CG_TRACE="\$(curl -sS --max-time 6 "https://chatgpt.com/cdn-cgi/trace" || true)"
-CG_LOC="\$(printf '%s' "\$CG_TRACE" | sed -n 's/^loc=//p' | head -n1)"
+trace_region() {
+  curl -fsS --max-time 6 "\$1" | sed -n 's/^loc=\\([A-Z][A-Z]\\)$/\\1/p' || true
+}
+CG_LOC="\$(trace_region "${CHATGPT_REGION_TRACE_URL}")"
 CG_CODE="\$(curl -sS -o /dev/null -w '%{http_code}' --max-time 6 -A "\$UA" "https://ios.chat.openai.com/" || echo 000)"
 if [ "\$CG_CODE" = "403" ] || [ "\$CG_CODE" = "000" ]; then
   add_unlock "chatgpt" "ChatGPT" "ai" "blocked" "\$CG_LOC" "屏蔽"
@@ -49,13 +53,40 @@ else
   add_unlock "chatgpt" "ChatGPT" "ai" "unlocked" "\$CG_LOC" "解锁\${CG_LOC:+ · \$CG_LOC}"
 fi
 
-# 2. Claude
-CL_CODE="\$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 6 -A "\$UA" "https://claude.ai/login" || echo 000)"
-if [ "\$CL_CODE" = "200" ] || [ "\$CL_CODE" = "302" ]; then
-  add_unlock "claude" "Claude" "ai" "unlocked" "" "解锁"
-else
-  add_unlock "claude" "Claude" "ai" "blocked" "" "屏蔽"
-fi
+# Claude, Gemini, Codex public pages
+record_ai_page() {
+  case "\$3" in
+    2??) add_unlock "\$1" "\$2" "ai" "reachable" "\$4" "网页可达" ;;
+    000) add_unlock "\$1" "\$2" "ai" "unreachable" "\$4" "不可达 / 超时" ;;
+    *) add_unlock "\$1" "\$2" "ai" "unknown" "\$4" "HTTP \$3" ;;
+  esac
+}
+
+probe_ai_page() {
+  local code
+  code="\$(curl -sS -L -o /dev/null -w '%{http_code}' --max-time 6 -A "\$UA" "\$3")" || code=000
+  record_ai_page "\$1" "\$2" "\$code" "\$4"
+}
+
+probe_gemini_page() {
+  local response code=000 region=''
+  local pattern='${GEMINI_REGION_PATTERN}'
+  if response="\$(curl -sS -L --compressed -w '%{http_code}' --max-time 15 -A "\$UA" "\$1")"; then
+    code="\${response: -3}"
+    if [[ "\$code" == 2?? && "\$response" =~ \$pattern ]]; then
+      region="\${BASH_REMATCH[1]}"
+    fi
+  fi
+  record_ai_page "gemini" "Gemini" "\$code" "\$region"
+}
+
+${AI_SERVICE_PAGES.map(({ id, name, url, regionUrl }) => {
+    if (id === 'gemini') return `probe_gemini_page "${url}"`;
+    const region = regionUrl === CHATGPT_REGION_TRACE_URL
+      ? '$CG_LOC'
+      : regionUrl ? `$(trace_region "${regionUrl}")` : '';
+    return `probe_ai_page "${id}" "${name}" "${url}" "${region}"`;
+  }).join('\n')}
 
 # 3. DisneyPlus
 DP_HDR="\$(curl -sSI --max-time 6 -A "\$UA" "https://www.disneyplus.com/" || true)"
@@ -65,17 +96,6 @@ elif [ -z "\$DP_HDR" ]; then
   add_unlock "disneyplus" "DisneyPlus" "streaming" "blocked" "" "屏蔽"
 else
   add_unlock "disneyplus" "DisneyPlus" "streaming" "unlocked" "" "解锁"
-fi
-
-# 4. Gemini
-GM_HDR_BODY="\$(curl -sS -i -L --max-time 6 -A "\$UA" "https://gemini.google.com/" || true)"
-GM_LOC="\$(printf '%s' "\$GM_HDR_BODY" | sed -n 's/.*,\\"\\([A-Z][A-Z]\\)\\",\\"en\\".*/\\1/p' | head -n1)"
-if printf '%s' "\$GM_HDR_BODY" | grep -q "45631641,null,true"; then
-  add_unlock "gemini" "Gemini" "ai" "unlocked" "\$GM_LOC" "解锁\${GM_LOC:+ · \$GM_LOC}"
-elif printf '%s' "\$GM_HDR_BODY" | grep -qiE "HTTP/[0-9.]+ 200" && ! printf '%s' "\$GM_HDR_BODY" | grep -qiE "gemini\.google\.com/faq|not available in your country|unsupported"; then
-  add_unlock "gemini" "Gemini" "ai" "unlocked" "\$GM_LOC" "解锁\${GM_LOC:+ · \$GM_LOC}"
-else
-  add_unlock "gemini" "Gemini" "ai" "blocked" "" "屏蔽"
 fi
 
 # 5. Netflix

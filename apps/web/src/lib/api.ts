@@ -42,14 +42,6 @@ export async function fetchProbeReport(ip?: string, refresh = false): Promise<Pr
   return res.json() as Promise<ProbeReport>;
 }
 
-export async function fetchDemoReport(
-  profile: 'residential' | 'datacenter' | 'highrisk'
-): Promise<ProbeReport> {
-  const res = await fetch(`/api/demo/${profile}`);
-  if (!res.ok) throw new Error('加载演示数据失败');
-  return res.json() as Promise<ProbeReport>;
-}
-
 export async function fetchSavedReport(id: string): Promise<ProbeReport> {
   const res = await fetch(`/api/reports/${encodeURIComponent(id)}`);
   if (!res.ok) {

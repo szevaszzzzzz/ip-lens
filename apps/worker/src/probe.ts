@@ -820,9 +820,9 @@ function majorityVote(values: Array<string | null | undefined>): string | null {
   return best;
 }
 
-async function cachedLayer<T>(
+export async function cachedLayer<T>(
   cacheKey: string,
-  ttlSec: number,
+  ttlSec: number | ((value: T) => number),
   forceRefresh: boolean,
   ctx: WorkerExecutionContext,
   factory: () => Promise<T>
@@ -840,11 +840,12 @@ async function cachedLayer<T>(
     }
   }
   const value = await factory();
-  if (cache && ttlSec > 0) {
+  const maxAge = typeof ttlSec === 'function' ? ttlSec(value) : ttlSec;
+  if (cache && maxAge > 0) {
     const res = new Response(JSON.stringify(value), {
       headers: {
         'Content-Type': 'application/json',
-        'Cache-Control': `public, max-age=${ttlSec}`,
+        'Cache-Control': `public, max-age=${maxAge}`,
       },
     });
     ctx.waitUntil(cache.put(req, res));
@@ -967,11 +968,7 @@ export async function runWorkerIpProbe(
   const aiStability = evaluateAiStability({
     basic,
     geoCompare,
-    riskScores: providers.riskScores,
     riskFlags: providers.riskFlags,
-    riskFlagEvidence: providers.riskFlagEvidence,
-    dnsbl,
-    ipKind: verdict.ipKind,
     unlocks: options.unlocks,
   });
 

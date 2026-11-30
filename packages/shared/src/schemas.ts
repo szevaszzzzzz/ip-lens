@@ -191,12 +191,18 @@ export type AiStabilityStatus = Static<typeof AiStabilityStatusSchema>;
 export const AiServiceIdSchema = Type.Union([
   Type.Literal('claude'),
   Type.Literal('gemini'),
+  Type.Literal('chatgpt'),
   Type.Literal('codex'),
 ]);
 export type AiServiceId = Static<typeof AiServiceIdSchema>;
 
 export const AiReasonCodeSchema = Type.Union([
   Type.Literal('unsupported_region'),
+  Type.Literal('supported_region'),
+  Type.Literal('unknown_region'),
+  Type.Literal('workspace_only'),
+  Type.Literal('region_exceptions'),
+  Type.Literal('probe_inconclusive'),
   Type.Literal('probe_blocked'),
   Type.Literal('tor_exit'),
   Type.Literal('proxy_vpn'),
@@ -216,7 +222,7 @@ export type AiReasonCode = Static<typeof AiReasonCodeSchema>;
 
 export const AiServiceStabilitySchema = Type.Object({
   id: AiServiceIdSchema,
-  name: Type.Union([Type.Literal('Claude'), Type.Literal('Gemini'), Type.Literal('Codex')]),
+  name: Type.Union([Type.Literal('Claude'), Type.Literal('Gemini'), Type.Literal('ChatGPT'), Type.Literal('Codex')]),
   status: AiStabilityStatusSchema,
   reasonCode: AiReasonCodeSchema,
 });
@@ -320,5 +326,6 @@ export const PublicConfigSchema = Type.Object({
     cf: Nullable(Type.String()),
   }),
   configuredProviders: Type.Array(Type.String()),
+  turnstileSiteKey: Type.Optional(Type.String()),
 });
 export type PublicConfig = Static<typeof PublicConfigSchema>;

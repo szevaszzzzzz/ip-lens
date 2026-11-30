@@ -8,6 +8,7 @@ function RootLayout() {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState('');
+  const zh = lang === 'zh';
 
   // Cmd/Ctrl + K focuses IP search bar
   useEffect(() => {
@@ -34,61 +35,67 @@ function RootLayout() {
 
   return (
     <div className="min-h-screen flex flex-col bg-white text-[#111111]">
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-neutral-200">
-        <div className="w-full px-6 sm:px-10 h-14 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-40 border-b border-slate-200 bg-slate-50/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-14 w-full max-w-[1120px] items-center gap-2.5 px-4 sm:gap-4 sm:px-6 lg:gap-7">
           <Link
             to="/"
-            className="text-[18px] font-bold tracking-[-0.04em] text-[#111111] shrink-0"
+            className="shrink-0 text-lg font-bold tracking-[-0.04em] text-neutral-950 focus-visible:outline-2 focus-visible:outline-blue-600"
           >
             ip-lens<span className="text-blue-600">.</span>
           </Link>
 
-          <form onSubmit={handleSearch} className="flex-1 max-w-sm">
-            <div className="relative flex items-center">
-              <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 pointer-events-none" />
-              <input
-                ref={inputRef}
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={lang === 'zh' ? '输入 IP，如 34.146.217.92' : '34.146.217.92'}
-                className="w-full rounded-[2px] bg-[#f7f7f7] border border-neutral-200 focus:bg-white focus:border-neutral-900 focus:outline-none pl-8 pr-12 py-1.5 text-xs font-mono text-neutral-900 placeholder:text-neutral-400 transition"
-              />
-              <span className="pointer-events-none absolute right-2 text-[10px] font-mono text-neutral-400 border border-neutral-200 bg-white px-1.5 py-0.5 rounded-[2px]">
-                ⌘K
-              </span>
-            </div>
-          </form>
-
-          <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+          <nav aria-label={zh ? '主导航' : 'Main navigation'} className="hidden shrink-0 items-center gap-6 text-xs font-medium text-slate-700 md:flex">
             <Link
               to="/"
-              className="hidden md:inline-block text-[11px] font-mono tracking-[0.06em] uppercase text-neutral-600 hover:text-neutral-950 transition"
+              activeOptions={{ exact: true }}
+              activeProps={{ className: 'text-blue-700' }}
+              className="whitespace-nowrap transition hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-blue-600"
             >
-              {lang === 'zh' ? '本机检测' : 'SELF IP'}
+              {zh ? '本机检测' : 'Self IP'}
             </Link>
             <a
               href="/agent.sh"
               target="_blank"
               rel="noreferrer"
-              className="hidden md:inline-block text-[11px] font-mono tracking-[0.06em] uppercase text-neutral-600 hover:text-neutral-950 transition"
+              className="whitespace-nowrap transition hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-blue-600"
             >
-              {lang === 'zh' ? 'VPS 探针' : 'AGENT.SH'}
+              {zh ? 'VPS 探针' : 'VPS probe'}
             </a>
+          </nav>
 
-            {/* Bilingual switcher */}
+          <form id="ip-search" onSubmit={handleSearch} role="search" className="ml-auto min-w-0 flex-1 md:max-w-[238px]">
+            <div className="relative flex items-center">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 hidden size-3.5 text-slate-500 min-[420px]:block" />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                aria-label={zh ? 'IP 地址' : 'IP address'}
+                aria-keyshortcuts="Meta+K Control+K"
+                placeholder={zh ? '输入 IP 地址' : 'Enter an IP'}
+                className="h-8 w-full min-w-0 rounded-xs border border-slate-200 bg-white/70 px-2 font-mono text-xs text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:bg-white focus:outline-none min-[420px]:pl-8 sm:pr-11"
+              />
+              <kbd aria-hidden="true" className="pointer-events-none absolute right-2 hidden rounded-xs border border-slate-200 px-1 font-mono text-[10px] text-slate-500 sm:block">
+                ⌘K
+              </kbd>
+            </div>
+          </form>
+
+          <div className="flex shrink-0 items-center gap-2 sm:gap-4">
             <div
-              className="inline-flex items-center border border-neutral-200 rounded-[2px] bg-[#f7f7f7] p-0.5 text-[10px] font-mono"
+              className="inline-flex items-center gap-px rounded-xs border border-slate-200 bg-slate-100 p-0.5 font-mono text-[10px]"
               role="group"
-              aria-label={lang === 'zh' ? '切换语言' : 'Language switcher'}
+              aria-label={zh ? '切换语言' : 'Language switcher'}
             >
               <button
                 type="button"
                 onClick={() => setLang('zh')}
-                className={`px-2 py-0.5 rounded-[1px] transition ${
-                  lang === 'zh'
-                    ? 'bg-neutral-900 text-white font-semibold'
-                    : 'text-neutral-500 hover:text-neutral-900'
+                aria-pressed={zh}
+                className={`rounded-[1px] px-1.5 py-1 transition focus-visible:outline-2 focus-visible:outline-blue-600 sm:px-2 ${
+                  zh
+                    ? 'bg-white font-semibold text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-950'
                 }`}
               >
                 中文
@@ -96,10 +103,11 @@ function RootLayout() {
               <button
                 type="button"
                 onClick={() => setLang('en')}
-                className={`px-2 py-0.5 rounded-[1px] transition ${
-                  lang === 'en'
-                    ? 'bg-neutral-900 text-white font-semibold'
-                    : 'text-neutral-500 hover:text-neutral-900'
+                aria-pressed={!zh}
+                className={`rounded-[1px] px-1.5 py-1 transition focus-visible:outline-2 focus-visible:outline-blue-600 sm:px-2 ${
+                  !zh
+                    ? 'bg-white font-semibold text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-950'
                 }`}
               >
                 EN
@@ -107,13 +115,13 @@ function RootLayout() {
             </div>
 
             <button
-              type="button"
-              onClick={() =>
-                void navigate({ to: '/ip/$addr', params: { addr: query.trim() || '1.1.1.1' } })
-              }
-              className="px-3.5 py-1.5 rounded-[2px] bg-[#111111] hover:bg-blue-600 text-white text-[11px] font-mono font-medium tracking-[0.06em] uppercase transition"
+              type="submit"
+              form="ip-search"
+              aria-label={zh ? '查询' : 'Inspect'}
+              className="inline-flex h-8 min-w-8 items-center justify-center rounded-xs bg-neutral-900 text-xs font-medium whitespace-nowrap text-white transition hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 min-[420px]:px-3.5"
             >
-              {lang === 'zh' ? '查询' : 'INSPECT'}
+              <Search aria-hidden="true" className="size-4 min-[420px]:hidden" />
+              <span className="hidden min-[420px]:inline">{zh ? '查询' : 'Inspect'}</span>
             </button>
           </div>
         </div>
@@ -123,14 +131,6 @@ function RootLayout() {
         <Outlet />
       </main>
 
-      <footer className="border-t border-neutral-200 py-5 px-5 sm:px-8 text-[11px] font-mono text-neutral-400 flex flex-wrap items-center justify-between gap-2 max-w-[1440px] w-full mx-auto">
-        <span>
-          {lang === 'zh'
-            ? 'ip-lens. — 自建开发者 IP 质量与 AI 稳定度检测平台'
-            : 'ip-lens. — Self-hosted developer IP intelligence & AI readiness'}
-        </span>
-        <span>Fastify v5 · TypeBox · React 19 · TanStack Router</span>
-      </footer>
     </div>
   );
 }

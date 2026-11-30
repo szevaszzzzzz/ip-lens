@@ -9,20 +9,25 @@ import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { Type } from '@sinclair/typebox';
 import {
   AgentSubmitSchema,
+  ASN_TRAFFIC_CACHE_SECONDS,
   ProbeReportSchema,
   PublicConfigSchema,
   RequestMetaSchema,
+  normalizeTrafficAsn,
+  type AsnTrafficResult,
   type ProbeReport,
   type PublicConfig,
 } from '@ip-lens/shared';
 import { config, listConfiguredProviders, MONOREPO_ROOT, watchEnvFile } from './config.ts';
 import { AppDatabase, SingleflightCache } from './db/store.ts';
 import { clearProviderLayerCache, runFullIpProbe } from './probes/aggregator.ts';
+import { fetchAsnTraffic } from './probes/asn-traffic.ts';
 import { generateAgentScript } from './probes/agent-script.ts';
 import { buildDemoReport, type DemoProfileKey } from './probes/demo.ts';
 import { startDnsLeakServer, type DnsLeakServerHandle } from './probes/dns-leak-server.ts';
 import { initMaxMind, lookupMaxMind } from './probes/maxmind.ts';
 import { runServerUnlockProbes } from './probes/unlock.ts';
+import { hasTurnstileToken, verifyTurnstile } from './utils/turnstile.ts';
 import {
   extractRequestMeta,
   getIpVersion,
@@ -94,6 +99,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   const db = new AppDatabase(options.dataDir ?? config.dataDir, config.reportMaxItems);
   const reportCacheTtlMs = Math.min(config.cacheTtlRiskMs, config.cacheTtlDnsblMs);
   const probeCache = new SingleflightCache<ProbeReport>(2000, reportCacheTtlMs);
+  const asnTrafficCache = new SingleflightCache<AsnTrafficResult>(500);
   const stopEnvWatch = watchEnvFile((providers) => {
     probeCache.clear();
     clearProviderLayerCache();
@@ -145,11 +151,22 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
       enableServerSelfUnlock: config.enableServerSelfUnlock,
       echoEndpoints: config.echo,
       configuredProviders: listConfiguredProviders(),
+      turnstileSiteKey: config.turnstile?.siteKey,
     })
   );
 
+  server.get('/api/asn-traffic', { schema: { querystring: Type.Object({ asn: Type.String({ maxLength: 12 }) }) } }, async (req, reply) => {
+    const asn = normalizeTrafficAsn(req.query.asn);
+    if (!asn) return reply.code(400).send({ status: 'unavailable' });
+    if (!config.radarApiToken) return { status: 'unconfigured' };
+    const { value, hit } = await asnTrafficCache.getOrSet(asn, ASN_TRAFFIC_CACHE_SECONDS * 1000, () => fetchAsnTraffic(asn, config.radarApiToken));
+    if (!hit && value.status !== 'ok') asnTrafficCache.set(asn, value, 60_000);
+    return value;
+  });
+
   // 2. Fast IP Echo (Dual-stack & Multi-route exit probe endpoint)
-  server.get('/api/echo', async (req) => {
+  server.get('/api/echo', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const meta = extractRequestMeta(req, config.trustProxy);
     return {
       ip: meta.clientIp,
@@ -158,6 +175,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
       requestMeta: meta,
       timestamp: new Date().toISOString(),
     };
+  });
+
+  server.post('/api/environment/turnstile', { bodyLimit: 4096 }, async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!hasTurnstileToken(req.body)) return reply.code(400).send({ status: 'failed' });
+    const result = await verifyTurnstile(req.body.token, config.turnstile);
+    return reply.code(result.status === 'unavailable' ? 503 : 200).send(result);
   });
 
   // 3. Built-in Demo Profiles (serialized natively via fast-json-stringify)

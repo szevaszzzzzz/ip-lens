@@ -1,23 +1,29 @@
-import { expectedLangsForCountry, type PublicConfig, type ServiceUnlockItem } from '@ip-lens/shared';
+import {
+  AI_SERVICE_PAGES,
+  CHATGPT_WEB_PAGE,
+  canonicalIp,
+  expectedLangsForCountry,
+  parseCloudflareTrace,
+  type CloudflareEdgeInfo,
+  type PublicConfig,
+  type ServiceUnlockItem,
+  type TraceObservation,
+} from '@ip-lens/shared';
 
 export interface WebRtcLeakResult {
   supported: boolean;
   publicIps: string[];
   localIps: string[];
   mdnsHosts: string[];
-  leaked: boolean;
-  status: 'safe' | 'leaked' | 'unsupported';
 }
 
-export async function probeWebRtcLeak(httpIp?: string): Promise<WebRtcLeakResult> {
+export async function probeWebRtcLeak(): Promise<WebRtcLeakResult> {
   if (typeof window === 'undefined' || typeof RTCPeerConnection === 'undefined') {
     return {
       supported: false,
       publicIps: [],
       localIps: [],
       mdnsHosts: [],
-      leaked: false,
-      status: 'unsupported',
     };
   }
 
@@ -26,7 +32,7 @@ export async function probeWebRtcLeak(httpIp?: string): Promise<WebRtcLeakResult
   const mdnsSet = new Set<string>();
 
   const isLocalIp = (ip: string) =>
-    /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|fe80:|fc|fd)/i.test(ip);
+    /^(?:0\.|10\.|127\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|::1$|fe[89ab]|fc|fd)/i.test(ip);
 
   try {
     const pc = new RTCPeerConnection({
@@ -46,19 +52,16 @@ export async function probeWebRtcLeak(httpIp?: string): Promise<WebRtcLeakResult
           resolve();
           return;
         }
-        const cand = event.candidate.candidate;
-        const mdnsMatch = cand.match(/([a-f0-9-]+\.local)/i);
-        if (mdnsMatch?.[1]) mdnsSet.add(mdnsMatch[1]);
-
-        const ipMatches = cand.match(
-          /((?:\d{1,3}\.){3}\d{1,3}|(?:[a-f0-9]{1,4}:){2,7}[a-f0-9]{1,4})/gi
-        );
-        if (ipMatches) {
-          for (const ip of ipMatches) {
-            if (ip === '0.0.0.0' || ip === '::') continue;
-            if (isLocalIp(ip)) localSet.add(ip);
-            else publicSet.add(ip);
-          }
+        const candidate = event.candidate;
+        const fields = candidate.candidate.split(/\s+/);
+        const related = fields.indexOf('raddr', 8);
+        for (const raw of [candidate.address || fields[4], candidate.relatedAddress || (related >= 0 ? fields[related + 1] : undefined)]) {
+          if (!raw) continue;
+          if (/\.local$/i.test(raw)) mdnsSet.add(raw);
+          const ip = canonicalIp(raw);
+          if (!ip || ip === '0.0.0.0' || ip === '::') continue;
+          if (isLocalIp(ip)) localSet.add(ip);
+          else publicSet.add(ip);
         }
       };
 
@@ -78,25 +81,17 @@ export async function probeWebRtcLeak(httpIp?: string): Promise<WebRtcLeakResult
       publicIps: [],
       localIps: [],
       mdnsHosts: [],
-      leaked: false,
-      status: 'unsupported',
     };
   }
 
   const publicIps = [...publicSet];
   const localIps = [...localSet];
   const mdnsHosts = [...mdnsSet];
-  const leaked = httpIp
-    ? publicIps.some((ip) => ip !== httpIp)
-    : publicIps.length > 1;
-
   return {
     supported: true,
     publicIps,
     localIps,
     mdnsHosts,
-    leaked,
-    status: leaked ? 'leaked' : 'safe',
   };
 }
 
@@ -294,15 +289,15 @@ export function evaluateEnvironmentConsistency(
   };
 }
 
-const CLIENT_SERVICE_TARGETS: Array<{
+export const CLIENT_SERVICE_TARGETS: Array<{
   id: string;
   name: string;
   category: ServiceUnlockItem['category'];
   url: string;
+  regionUrl?: string;
 }> = [
-  { id: 'chatgpt', name: 'ChatGPT', category: 'ai', url: 'https://chatgpt.com/favicon.ico' },
-  { id: 'claude', name: 'Claude', category: 'ai', url: 'https://claude.ai/favicon.ico' },
-  { id: 'gemini', name: 'Gemini', category: 'ai', url: 'https://gemini.google.com/favicon.ico' },
+  { ...CHATGPT_WEB_PAGE, category: 'ai' },
+  ...AI_SERVICE_PAGES.map((service) => ({ ...service, category: 'ai' as const })),
   { id: 'github', name: 'GitHub', category: 'other', url: 'https://github.com/favicon.ico' },
   { id: 'youtube', name: 'YouTube', category: 'streaming', url: 'https://www.youtube.com/favicon.ico' },
   { id: 'netflix', name: 'Netflix', category: 'streaming', url: 'https://www.netflix.com/favicon.ico' },
@@ -311,83 +306,101 @@ const CLIENT_SERVICE_TARGETS: Array<{
   { id: 'tiktok', name: 'TikTok', category: 'social', url: 'https://www.tiktok.com/favicon.ico' },
 ];
 
-export async function probeClientServiceLatency(): Promise<ServiceUnlockItem[]> {
-  return Promise.all(
-    CLIENT_SERVICE_TARGETS.map(async (target): Promise<ServiceUnlockItem> => {
-      const start = performance.now();
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      try {
-        await fetch(`${target.url}?_t=${Date.now()}`, {
-          mode: 'no-cors',
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        const latencyMs = Math.round(performance.now() - start);
-        return {
-          id: target.id,
-          name: target.name,
-          category: target.category,
-          status: 'reachable',
-          region: null,
-          detail: `连通 · ${latencyMs}ms`,
-          latencyMs,
-          mode: 'client_latency',
-        };
-      } catch {
-        return {
-          id: target.id,
-          name: target.name,
-          category: target.category,
-          status: 'unreachable',
-          region: null,
-          detail: '不可达 / 超时',
-          latencyMs: null,
-          mode: 'client_latency',
-        };
-      } finally {
-        clearTimeout(timer);
-      }
-    })
-  );
+async function readTrace(url: URL, signal: AbortSignal): Promise<TraceObservation | null> {
+  try {
+    const response = await fetch(url, { cache: 'no-store', credentials: 'omit', signal, redirect: 'error' });
+    return response.ok ? parseCloudflareTrace(await response.text(), url.hostname) : null;
+  } catch {
+    return null;
+  }
+}
+
+export type BrowserServiceProbeResult = ServiceUnlockItem & {
+  claudeExits?: { ai: TraceObservation | null; com: TraceObservation | null };
+};
+
+export async function probeClientServiceLatency(
+  target: (typeof CLIENT_SERVICE_TARGETS)[number]
+): Promise<BrowserServiceProbeResult> {
+  const start = performance.now();
+  const item = {
+    id: target.id,
+    name: target.name,
+    category: target.category,
+    mode: 'client_latency' as const,
+  };
+  const signal = AbortSignal.timeout(3500);
+  const [latencyMs, primary, secondary] = await Promise.all([
+    fetch(`${target.url}?_t=${Date.now()}`, {
+      mode: 'no-cors',
+      cache: 'no-store',
+      signal,
+    }).then(() => Math.round(performance.now() - start)).catch(() => null),
+    target.regionUrl ? readTrace(new URL(target.regionUrl), signal) : null,
+    target.id === 'claude' ? readTrace(new URL('https://claude.com/cdn-cgi/trace'), signal) : null,
+  ]);
+  return {
+    ...item,
+    status: latencyMs === null ? 'unreachable' : 'reachable',
+    detail: latencyMs === null ? '不可达 / 超时' : `连通 · ${latencyMs}ms`,
+    region: primary?.country ?? null,
+    latencyMs,
+    claudeExits: target.id === 'claude' ? { ai: primary, com: secondary } : undefined,
+  };
 }
 
 export interface RouteEchoResult {
   label: string;
   ip: string | null;
   latencyMs: number | null;
-  status: 'ok' | 'unconfigured' | 'error';
+  status: 'ok' | 'error';
+  cloudflare?: CloudflareEdgeInfo | null;
 }
 
-export async function probeMultiRouteExits(cfg?: PublicConfig): Promise<RouteEchoResult[]> {
-  const targets: Array<{ label: string; url: string | null }> = [
-    { label: '当前主站出口', url: '/api/echo' },
-    { label: '强制 IPv4 出口', url: cfg?.echoEndpoints.ipv4 ?? null },
-    { label: '强制 IPv6 出口', url: cfg?.echoEndpoints.ipv6 ?? null },
-    { label: '国内直连分流', url: cfg?.echoEndpoints.cn ?? null },
-    { label: 'Cloudflare 节点', url: cfg?.echoEndpoints.cf ?? null },
-  ];
+async function probeRouteEcho(label: string, url: string): Promise<RouteEchoResult> {
+  const start = performance.now();
+  try {
+    const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
+    if (!res.ok) throw new Error('Echo failed');
+    const data = (await res.json()) as { ip?: string; cloudflare?: CloudflareEdgeInfo | null };
+    const ip = canonicalIp(data.ip ?? '');
+    return {
+      label,
+      ip,
+      latencyMs: Math.round(performance.now() - start),
+      status: ip ? 'ok' : 'error',
+      cloudflare: url === '/api/echo' ? data.cloudflare : undefined,
+    };
+  } catch {
+    return { label, ip: null, latencyMs: null, status: 'error' };
+  }
+}
 
-  return Promise.all(
-    targets.map(async (t): Promise<RouteEchoResult> => {
-      if (!t.url) {
-        return { label: t.label, ip: null, latencyMs: null, status: 'unconfigured' };
-      }
-      const start = performance.now();
-      try {
-        const res = await fetch(t.url, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
-        const data = (await res.json()) as { ip?: string };
-        return {
-          label: t.label,
-          ip: data.ip ?? null,
-          latencyMs: Math.round(performance.now() - start),
-          status: data.ip ? 'ok' : 'error',
-        };
-      } catch {
-        return { label: t.label, ip: null, latencyMs: null, status: 'error' };
-      }
-    })
-  );
+export function probePrimaryRoute(): Promise<RouteEchoResult> {
+  return probeRouteEcho('当前主站出口', '/api/echo');
+}
+
+export async function probeMultiRouteExits(cfg: PublicConfig): Promise<RouteEchoResult[]> {
+  const targets = [
+    { label: 'IPv4', url: cfg.echoEndpoints.ipv4 },
+    { label: 'IPv6', url: cfg.echoEndpoints.ipv6 },
+    { label: 'CN', url: cfg.echoEndpoints.cn },
+    { label: 'CF', url: cfg.echoEndpoints.cf },
+  ];
+  return Promise.all(targets.flatMap(({ label, url }) => url ? [probeRouteEcho(label, url)] : []));
+}
+
+export async function probeCloudflareTrace(): Promise<CloudflareEdgeInfo | null> {
+  const trace = await readTrace(new URL('/cdn-cgi/trace', location.origin), AbortSignal.timeout(3000));
+  if (!trace?.colo) return null;
+  return {
+    source: 'trace',
+    country: trace.country,
+    colo: trace.colo,
+    httpProtocol: trace.httpProtocol,
+    tlsVersion: trace.tlsVersion,
+    botScore: null,
+  };
 }
 
 export interface DnsLeakProbeResult {
@@ -419,7 +432,7 @@ export async function probeDnsLeak(cfg?: PublicConfig): Promise<DnsLeakProbeResu
   await new Promise((r) => setTimeout(r, 400));
 
   try {
-    const res = await fetch(`/api/dns-leak/${token}`);
+    const res = await fetch(`/api/dns-leak/${token}`, { signal: AbortSignal.timeout(3500) });
     if (!res.ok) return { enabled: true, token, resolvers: [] };
     const data = (await res.json()) as DnsLeakProbeResult;
     return data;

@@ -1,23 +1,25 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { Loader2, RefreshCw } from 'lucide-react';
 import type { ProbeReport } from '@ip-lens/shared';
 import {
-  fetchDemoReport,
   fetchPublicConfig,
   fetchRecentReports,
   subscribeProbeStream,
 } from '../lib/api';
 import { localizeStreamError, useI18n } from '../lib/i18n';
 import {
+  CLIENT_SERVICE_TARGETS,
   evaluateEnvironmentConsistency,
   probeBrowserFingerprint,
   probeClientServiceLatency,
+  probeCloudflareTrace,
   probeDnsLeak,
   probeMultiRouteExits,
+  probePrimaryRoute,
   probeWebRtcLeak,
 } from '../probes/browserProbes';
+import { probeAiEnvironment } from '../probes/aiEnvironment';
 import { CartographicHero } from './CartographicHero';
 import { TechnicalDetailsGrid } from './TechnicalDetailsGrid';
 
@@ -35,9 +37,6 @@ export function ProbeWorkspace({
   onTabChange?: (tab: WorkspaceTab) => void;
 }) {
   const { lang } = useI18n();
-  const navigate = useNavigate();
-  const detailsRef = useRef<HTMLDivElement | null>(null);
-  const agentRef = useRef<HTMLDivElement | null>(null);
 
   const [streamReport, setStreamReport] = useState<ProbeReport | null>(null);
   const [streamStageKey, setStreamStageKey] = useState<string>('');
@@ -47,12 +46,10 @@ export function ProbeWorkspace({
     ip?: string;
   } | null>(null);
   const [streamLoading, setStreamLoading] = useState(mode !== 'saved');
-  const [demoProfile, setDemoProfile] = useState<'residential' | 'datacenter' | 'highrisk' | null>(
-    null
-  );
   const [refreshTick, setRefreshTick] = useState(0);
+  const workspaceId = useId();
 
-  const { data: cfg } = useQuery({
+  const { data: cfg, isPending: configLoading } = useQuery({
     queryKey: ['public-config'],
     queryFn: fetchPublicConfig,
     staleTime: 5 * 60_000,
@@ -64,15 +61,8 @@ export function ProbeWorkspace({
     staleTime: 30_000,
   });
 
-  const { data: demoReport, isFetching: demoLoading } = useQuery({
-    queryKey: ['demo-report', demoProfile],
-    queryFn: () => fetchDemoReport(demoProfile!),
-    enabled: Boolean(demoProfile),
-    staleTime: Infinity,
-  });
-
   useEffect(() => {
-    if (mode === 'saved' || demoProfile) {
+    if (mode === 'saved') {
       setStreamLoading(false);
       return;
     }
@@ -80,18 +70,22 @@ export function ProbeWorkspace({
     setStreamError(null);
     setStreamStageKey('connecting');
 
+    let active = true;
     const unsub = subscribeProbeStream(
       { ip: targetIp, refresh: refreshTick > 0 },
       {
         onStage: (stage) => {
+          if (!active) return;
           setStreamStageKey(stage);
         },
         onComplete: (rep) => {
+          if (!active) return;
           setStreamReport(rep);
           setStreamLoading(false);
           setStreamStageKey('');
         },
         onError: (err) => {
+          if (!active) return;
           setStreamError({ code: err.error, message: err.message, ip: err.ip });
           setStreamLoading(false);
           setStreamStageKey('');
@@ -99,57 +93,93 @@ export function ProbeWorkspace({
       }
     );
 
-    return unsub;
-  }, [mode, targetIp, demoProfile, refreshTick]);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [mode, targetIp, refreshTick]);
 
-  const activeReport: ProbeReport | null = demoProfile
-    ? (demoReport ?? null)
-    : mode === 'saved'
-      ? (savedReport ?? null)
-      : streamReport;
-
-  const isSelfMode = mode === 'self' && !demoProfile;
+  const activeReport = mode === 'saved' ? savedReport : streamReport;
+  const isSelfMode = mode === 'self';
+  const liveRunId = isSelfMode ? `${workspaceId}/${refreshTick}` : null;
+  const liveQuery = {
+    enabled: Boolean(liveRunId),
+    staleTime: Infinity,
+    retry: false,
+  };
 
   const { data: webrtc } = useQuery({
-    queryKey: ['browser-webrtc', activeReport?.basic.ip],
-    queryFn: () => probeWebRtcLeak(activeReport?.basic.ip),
-    staleTime: 60_000,
+    ...liveQuery,
+    queryKey: ['browser-webrtc', liveRunId],
+    queryFn: probeWebRtcLeak,
   });
 
   const { data: fingerprint } = useQuery({
-    queryKey: ['browser-fingerprint'],
+    ...liveQuery,
+    queryKey: ['browser-fingerprint', liveRunId],
     queryFn: probeBrowserFingerprint,
-    staleTime: Infinity,
   });
 
-  const { data: clientUnlocks, isLoading: loadingClientUnlocks } = useQuery({
-    queryKey: ['client-service-latency'],
-    queryFn: probeClientServiceLatency,
-    enabled: isSelfMode,
-    staleTime: 60_000,
+  const aiEnvironment = useQuery({
+    ...liveQuery,
+    queryKey: ['ai-environment', liveRunId],
+    queryFn: probeAiEnvironment,
   });
 
+  const clientServiceQueries = useQueries({
+    queries: CLIENT_SERVICE_TARGETS.map((target) => ({
+      ...liveQuery,
+      queryKey: ['client-service-latency', liveRunId, target.id],
+      queryFn: () => probeClientServiceLatency(target),
+    })),
+  });
+  const clientUnlocks = isSelfMode
+    ? clientServiceQueries.flatMap(({ data }) => data ? [data] : [])
+    : undefined;
+  const clientProbes = isSelfMode
+    ? Object.fromEntries(CLIENT_SERVICE_TARGETS.map(({ id }, index) => [id, clientServiceQueries[index]]))
+    : undefined;
+  const claudeExits = isSelfMode
+    ? clientServiceQueries[CLIENT_SERVICE_TARGETS.findIndex(({ id }) => id === 'claude')]?.data?.claudeExits
+    : undefined;
+  const claudeExitDiffers = Boolean(claudeExits?.ai?.ip && claudeExits.com?.ip && claudeExits.ai.ip !== claudeExits.com.ip);
+
+  const { data: primaryRoute } = useQuery({
+    ...liveQuery,
+    queryKey: ['primary-route', liveRunId],
+    queryFn: probePrimaryRoute,
+  });
+  const { data: edgeTrace } = useQuery({
+    ...liveQuery,
+    queryKey: ['cloudflare-trace', liveRunId],
+    queryFn: probeCloudflareTrace,
+    enabled: Boolean(liveRunId && primaryRoute && !primaryRoute.cloudflare),
+  });
+  const cloudflare = primaryRoute?.cloudflare ?? edgeTrace;
+  const webrtcExitDiffers = primaryRoute?.ip && webrtc?.publicIps.length
+    ? webrtc.publicIps.some((ip) => ip !== primaryRoute.ip)
+    : null;
   const { data: routes } = useQuery({
-    queryKey: ['multi-route-exits', cfg?.publicUrl],
-    queryFn: () => probeMultiRouteExits(cfg),
-    enabled: Boolean(cfg),
-    staleTime: 60_000,
+    ...liveQuery,
+    queryKey: ['multi-route-exits', liveRunId],
+    queryFn: () => probeMultiRouteExits(cfg!),
+    enabled: Boolean(liveRunId && cfg),
   });
 
   const { data: dnsLeak } = useQuery({
-    queryKey: ['dns-leak', cfg?.dnsLeakEnabled, cfg?.dnsLeakDomain],
+    ...liveQuery,
+    queryKey: ['dns-leak', liveRunId],
     queryFn: () => probeDnsLeak(cfg),
-    enabled: Boolean(cfg),
-    staleTime: 60_000,
+    enabled: Boolean(liveRunId && cfg),
   });
 
   const consistency = useMemo(() => {
-    if (!activeReport) return undefined;
+    if (!activeReport || !liveRunId) return undefined;
     return evaluateEnvironmentConsistency(
       activeReport.basic.usageCountryCode,
       activeReport.basic.timezone
     );
-  }, [activeReport]);
+  }, [activeReport, liveRunId]);
 
   const streamStageLabel = useMemo(() => {
     const zhMap: Record<string, string> = {
@@ -173,146 +203,61 @@ export function ProbeWorkspace({
     );
   }, [streamStageKey, lang]);
 
-  const demoItems = [
-    ['residential', lang === 'zh' ? '原生家宽' : 'Residential'],
-    ['datacenter', lang === 'zh' ? '机房 VPS' : 'Datacenter'],
-    ['highrisk', lang === 'zh' ? '高危代理' : 'High-Risk'],
-  ] as const;
-
+  const zh = lang === 'zh';
+  const refreshLabel = zh ? '刷新检测' : 'Refresh check';
+  const refreshButton = mode !== 'saved' && (
+    <button
+      type="button"
+      aria-label={refreshLabel}
+      title={refreshLabel}
+      onClick={() => {
+        setStreamLoading(true);
+        setRefreshTick((tick) => tick + 1);
+      }}
+      disabled={streamLoading}
+      className="inline-flex min-h-9 items-center gap-1.5 text-xs text-slate-700 hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-50"
+    >
+      <RefreshCw aria-hidden="true" className={`size-3.5 ${streamLoading ? 'motion-safe:animate-spin' : ''}`} />
+      <span className="hidden sm:inline">{zh ? '刷新' : 'Refresh'}</span>
+    </button>
+  );
   return (
     <div className="w-full">
-      {/* Ultra-thin top utility bar */}
-      <div className="w-full bg-[#fafafa] border-b border-neutral-200/90 px-5 sm:px-8 h-8 flex items-center justify-between gap-4 text-[11px] font-mono">
-        <div className="flex items-center gap-3 overflow-x-auto whitespace-nowrap">
-          <span className="text-blue-600 font-semibold">
-            {lang === 'zh' ? '• 实时' : '• LIVE'}
-          </span>
-          <span className="text-neutral-500 hidden sm:inline">
-            {cfg
-              ? lang === 'zh'
-                ? `已启用 ${cfg.configuredProviders.length} 个数据源`
-                : `${cfg.configuredProviders.length} providers active`
-              : lang === 'zh'
-                ? '自建探测引擎'
-                : 'Self-hosted engine'}
-          </span>
-          <span className="text-neutral-300">|</span>
-          <span className="text-neutral-400">{lang === 'zh' ? '演示：' : 'DEMO:'}</span>
-          {demoItems.map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setDemoProfile(demoProfile === key ? null : key)}
-              className={`underline-offset-4 transition ${
-                demoProfile === key
-                  ? 'text-neutral-900 font-semibold underline'
-                  : 'text-neutral-500 hover:text-neutral-900 hover:underline'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-          {demoProfile && (
-            <button
-              type="button"
-              onClick={() => setDemoProfile(null)}
-              className="text-rose-600 hover:underline"
-            >
-              {lang === 'zh' ? '[退出演示]' : '[Exit]'}
-            </button>
-          )}
-        </div>
-
-        {mode !== 'saved' && !demoProfile && (
-          <button
-            type="button"
-            onClick={() => setRefreshTick((t) => t + 1)}
-            disabled={streamLoading}
-            className="shrink-0 inline-flex items-center gap-1.5 text-neutral-600 hover:text-neutral-950 transition disabled:opacity-40"
-          >
-            <RefreshCw className={`w-3 h-3 ${streamLoading ? 'animate-spin' : ''}`} />
-            <span>{lang === 'zh' ? '刷新' : 'REFRESH'}</span>
-          </button>
-        )}
-      </div>
-
-      {/* Error / Private IP state */}
-      {streamError && !demoProfile && (
-        <div className="max-w-3xl mx-auto my-12 px-6 py-8 border border-neutral-200 bg-white space-y-4">
-          <div className="text-[10px] font-mono uppercase tracking-widest text-amber-600">
-            {lang === 'zh'
-              ? '• 检测到局域网 / 保留地址'
-              : '• LOCAL / PRIVATE NETWORK DETECTED'}
-          </div>
-          <div className="text-base font-semibold text-neutral-900">
-            {localizeStreamError(streamError, lang)}
-          </div>
-          <div className="flex flex-wrap gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={() => setDemoProfile('residential')}
-              className="px-4 py-2 rounded-[2px] bg-neutral-900 text-white font-mono text-[11px] uppercase tracking-wider hover:bg-blue-600 transition"
-            >
-              {lang === 'zh' ? '预览演示地图 →' : 'Preview Demo Map →'}
-            </button>
-            <button
-              type="button"
-              onClick={() => void navigate({ to: '/ip/$addr', params: { addr: '34.146.217.92' } })}
-              className="px-4 py-2 rounded-[2px] border border-neutral-300 text-neutral-800 font-mono text-[11px] hover:border-neutral-900 transition"
-            >
-              {lang === 'zh' ? '检测 34.146.217.92' : 'Inspect 34.146.217.92'}
-            </button>
-            <button
-              type="button"
-              onClick={() => void navigate({ to: '/ip/$addr', params: { addr: '1.1.1.1' } })}
-              className="px-4 py-2 rounded-[2px] border border-neutral-300 text-neutral-800 font-mono text-[11px] hover:border-neutral-900 transition"
-            >
-              {lang === 'zh' ? '检测 1.1.1.1' : 'Inspect 1.1.1.1'}
-            </button>
-          </div>
+      {streamError && (
+        <div role="status" className="mx-auto max-w-3xl px-5 py-12 text-center text-sm text-neutral-700">
+          <p>{localizeStreamError(streamError, lang)}</p>
+          {refreshButton}
         </div>
       )}
 
-      {/* Loading state */}
-      {(streamLoading || demoLoading) && !activeReport && (
-        <div className="h-[640px] flex flex-col items-center justify-center gap-3 bg-[#fafafa] border-b border-neutral-200">
-          <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
-          <div className="text-xs font-mono text-neutral-600">{streamStageLabel}</div>
+      {streamLoading && !activeReport && (
+        <div role="status" className="flex min-h-[60svh] flex-col items-center justify-center gap-3 bg-slate-50 text-xs text-slate-600">
+          <Loader2 className="size-5 text-blue-600 motion-safe:animate-spin" aria-hidden="true" />
+          {streamStageLabel}
         </div>
       )}
 
-      {/* Full-bleed Cartographic Hero + Swiss Technical Details Sheet */}
       {activeReport && (
         <>
-          <CartographicHero
-            report={activeReport}
-            cfg={cfg}
-            isSelfMode={isSelfMode}
-            webrtc={webrtc}
-            consistency={consistency}
-            clientUnlocks={isSelfMode ? clientUnlocks : undefined}
-            onJumpDetails={() =>
-              detailsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-            }
-            onJumpAgent={() =>
-              agentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-            }
-          />
+          <CartographicHero report={activeReport} />
 
           <TechnicalDetailsGrid
             report={activeReport}
             cfg={cfg}
-            isSelfMode={isSelfMode}
-            webrtc={webrtc}
-            consistency={consistency}
-            routes={routes}
-            dnsLeak={dnsLeak}
-            fingerprint={fingerprint}
-            clientUnlocks={isSelfMode ? clientUnlocks : undefined}
-            loadingClientUnlocks={isSelfMode && loadingClientUnlocks}
+            environment={{
+              liveRunId, primaryRoute, routes, cloudflare, claudeExits, webrtc, webrtcExitDiffers,
+              consistency, dnsLeak, fingerprint, turnstileSiteKey: cfg?.turnstileSiteKey,
+              configLoaded: Boolean(cfg), configLoading,
+            }}
+            claudeExitDiffers={claudeExitDiffers}
+            aiEnvironment={liveRunId ? {
+              assessment: aiEnvironment.data,
+              checking: aiEnvironment.isFetching,
+              onRescan: () => void aiEnvironment.refetch(),
+            } : undefined}
+            clientUnlocks={clientUnlocks}
+            clientProbes={clientProbes}
             recentReports={recentReports}
-            detailsRef={detailsRef}
-            agentRef={agentRef}
           />
         </>
       )}

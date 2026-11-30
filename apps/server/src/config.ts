@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getTurnstileConfig } from './utils/turnstile.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const MONOREPO_ROOT = path.resolve(__dirname, '../../..');
@@ -77,6 +78,8 @@ export const config = {
     cf: readStr('ECHO_CF_URL') || null,
   },
   enableServerSelfUnlock: readBool('ENABLE_SERVER_SELF_UNLOCK', false),
+  radarApiToken: readStr('CLOUDFLARE_RADAR_API_TOKEN').trim(),
+  turnstile: getTurnstileConfig(readStr('TURNSTILE_SITE_KEY'), readStr('TURNSTILE_SECRET'), readStr('TURNSTILE_HOSTNAMES')),
   keys: {
     abuseipdb: readStr('ABUSEIPDB_API_KEY'),
     ipinfo: readStr('IPINFO_TOKEN'),
